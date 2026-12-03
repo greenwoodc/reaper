@@ -112,6 +112,24 @@ def write_incoming_dir(value: str) -> None:
     _write_env_var("REAPER_INCOMING_DIR", value)
 
 
+def read_beetsdir() -> str:
+    """The shared beets library directory (its config.yaml + library.db),
+    exported as BEETSDIR for Reaper's imports. Empty = not configured, and
+    move_to_library.sh refuses to import rather than fall back to beets'
+    own default library."""
+    return _read_env_var("REAPER_BEETSDIR", "")
+
+
+def write_beetsdir(value: str) -> None:
+    _write_env_var("REAPER_BEETSDIR", value)
+
+
+# Reaper downloads into, and imports from, only this subfolder of the
+# incoming dir, never the whole tree (other tools such as Nicotine stage
+# their own downloads, partial ones included, alongside it).
+DOWNLOAD_SUBDIR = "reaper"
+
+
 def read_puid() -> str:
     """The host UID that must own the media/incoming folders — the sockseek
     container runs as this uid (docker-compose.yml's PUID), and beets needs
@@ -138,6 +156,7 @@ def get_settings() -> dict:
     config = load_config()
     sldl = read_sldl_conf()
     media_root = read_media_root()
+    incoming_dir = read_incoming_dir() or f"{media_root}/incoming"
 
     return {
         "navidrome": {
@@ -167,7 +186,9 @@ def get_settings() -> dict:
         | {"fast_search": sldl.get("fast-search", "false") == "true"},
         "paths": {
             "media_root": media_root,
-            "incoming_dir": read_incoming_dir() or f"{media_root}/incoming",
+            "incoming_dir": incoming_dir,
+            "download_dir": f"{incoming_dir.rstrip('/')}/{DOWNLOAD_SUBDIR}",
+            "beetsdir": read_beetsdir(),
             "puid": read_puid(),
             "pgid": read_pgid(),
         },
@@ -238,6 +259,9 @@ def update_settings(payload: dict) -> None:
         # default — keeps .env clean and avoids a stale override surviving a
         # later media_root change that the user didn't also update here.
         write_incoming_dir("" if incoming_value == default_incoming else incoming_value)
+
+    if "beetsdir" in paths:
+        write_beetsdir((paths["beetsdir"] or "").strip())
 
     if paths.get("puid"):
         write_puid(str(paths["puid"]))

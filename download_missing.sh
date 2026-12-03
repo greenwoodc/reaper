@@ -31,10 +31,19 @@ MEDIA_ROOT="${REAPER_MEDIA_ROOT:-/mnt/media}"
 MUSIC_DIR="$MEDIA_ROOT/Music"
 # Staging area for fresh downloads awaiting beets import. Usually a subfolder
 # of the media root, but overridable (e.g. to a different disk) via
-# REAPER_INCOMING_DIR in .env or the webapp's Settings page. Exported so
-# docker-compose.yml's volume mount can reference it directly.
+# REAPER_INCOMING_DIR in .env or the webapp's Settings page. May be shared
+# with other tools.
 INCOMING_DIR="${REAPER_INCOMING_DIR:-$MEDIA_ROOT/incoming}"
-export INCOMING_DIR
+# Reaper's own subfolder of incoming: sockseek downloads only here and
+# move_to_library.sh imports only from here, so Reaper never touches other
+# tools' staging folders (e.g. Nicotine's incoming/nicotine and its partial
+# downloads in incoming/incomplete). Must match move_to_library.sh and
+# core/settings.py's DOWNLOAD_SUBDIR. Exported so docker-compose.yml mounts
+# it as the container's /data/incoming (sldl.conf's `path`). Created here, as
+# this user, so Docker doesn't create the bind-mount source as root.
+REAPER_DOWNLOAD_DIR="${INCOMING_DIR%/}/reaper"
+export REAPER_DOWNLOAD_DIR
+mkdir -p "$REAPER_DOWNLOAD_DIR"
 
 # ── STEP 0: Parse Arguments ──────────────────────────────────────────────────
 PLAYLIST=""
@@ -132,7 +141,7 @@ echo "► Starting download session for playlist: $PLAYLIST"
 echo "  Target Slug   : $SLUG"
 echo "  Missing Tracks: $TRACK_COUNT"
 echo "  Music library : $MUSIC_DIR"
-echo "  Download subdir: $INCOMING_DIR"
+echo "  Download dir  : $REAPER_DOWNLOAD_DIR"
 echo ""
 
 # ── STEP 4: Get PUID/PGID from the music folder owner ────────────────────────
@@ -146,7 +155,7 @@ if [ "$MUSIC_UID" != "$EXPECTED_UID" ] || [ "$MUSIC_GID" != "$EXPECTED_GID" ]; t
     echo "⚠️  WARNING: Music folder owned by UID=$MUSIC_UID GID=$MUSIC_GID (expected $EXPECTED_UID:$EXPECTED_GID)."
     echo "   Downloaded files may be unreadable by beets in Phase 2b."
     echo "   Set PUID/PGID in Settings (or .env) to match, or fix with:"
-    echo "     sudo chown -R \$(id -u):\$(id -g) $INCOMING_DIR/"
+    echo "     sudo chown -R \$(id -u):\$(id -g) $REAPER_DOWNLOAD_DIR/"
     echo ""
     if [ "${REAPER_ASSUME_YES:-0}" = "1" ]; then
         echo "   REAPER_ASSUME_YES=1 set — continuing without prompting (webapp confirmed already)."
