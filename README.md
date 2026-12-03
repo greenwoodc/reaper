@@ -13,7 +13,6 @@ reaper/
 ├── core/                           ← shared pipeline logic (config, matching, scan, rescan, cleanup, playlist creation)
 ├── backend/                        ← Flask API, drives core/ + the two shell scripts below
 ├── frontend/                       ← Next.js wizard UI
-├── deploy/                         ← optional systemd deployment scripts (see "Persistent deployment")
 ├── config/
 │   ├── sldl.conf                  ← Soulseek credentials & download settings (gitignored; copy from sldl.conf.example)
 │   └── active_search.csv          ← staging file used during downloads (auto-managed)
@@ -25,9 +24,12 @@ reaper/
 │       ├── download_log.txt       ← sockseek output log
 │       └── not_found.txt          ← tracks Soulseek couldn't source
 ├── Dockerfile                     ← builds sockseek image (pinned to release tag)
-├── docker-compose.yml
+├── Dockerfile.backend             ← backend image: Python, beets, Docker CLI (code is bind-mounted)
+├── frontend/Dockerfile            ← frontend image (Next.js)
+├── docker-compose.yml             ← reaper-backend, reaper-frontend, and sldl (one-shot, per download)
+├── requirements-beets.txt         ← beets pinned to the version the shared library's other users run
 ├── config.yml                     ← Navidrome credentials & pipeline settings (gitignored; copy from config.example.yaml)
-├── .env                           ← REAPER_MEDIA_ROOT, REAPER_INCOMING_DIR, REAPER_BEETSDIR, PUID, PGID (gitignored)
+├── .env                           ← REAPER_MEDIA_ROOT, REAPER_INCOMING_DIR, REAPER_BEETSDIR, PUID, PGID, REAPER_API_URL, DOCKER_GID (gitignored)
 ├── download_missing.sh            ← Soulseek download via sockseek (Docker)
 ├── move_to_library.sh             ← beets import into the Music library (shared library, duplicate-safe)
 ├── core/beets_import.py           ← duplicate check + beets run + result report
@@ -75,7 +77,7 @@ The pipeline builds its own sockseek image from the `Dockerfile` in the project 
 The `Dockerfile` clones sockseek pinned to a specific release tag. When upgrading sockseek, update the tag in the `Dockerfile` and run:
 
 ```bash
-docker compose build
+docker compose --profile download build sldl
 ```
 
 > **Background:** sockseek was formerly known as `sldl` and before that `slsk-batchdl`. The project has been renamed and restructured twice. Pinning to a release tag prevents upstream restructures from silently breaking the build between runs.
@@ -122,11 +124,11 @@ How an import treats duplicates:
 
 The library is read with a read-only SQLite connection, and beets runs with `--noresume --noincremental`, so Reaper doesn't touch the shared library's resume state.
 
-Install the Python requirements (`pip install -r requirements.txt` in the backend's venv): the duplicate check reads tags with `mutagen`.
+The backend image ships beets itself, pinned in `requirements-beets.txt` to the same version as the shared library's other users (on ubuntwo, the Nicotine import watcher): two beets versions writing one `library.db` would fight over schema migrations. Bump both together.
 
 #### Migrating an existing install
 
-1. `pip install -r requirements.txt` in the backend venv (adds `mutagen`).
+1. Run Reaper in Docker (section 8); the image has everything the import needs.
 2. Set `REAPER_BEETSDIR` to the shared library and check its config has the three `import:` settings above.
 3. Retire Reaper's old `~/.config/beets` library: don't import it into the shared one. Reaper stops using it as soon as `REAPER_BEETSDIR` is set.
 4. Files left directly in `<incoming>/` by earlier runs are no longer imported (only `<incoming>/reaper` is). Move any you still want into `<incoming>/reaper`, or import them by hand.
@@ -138,71 +140,64 @@ Install the Python requirements (`pip install -r requirements.txt` in the backen
 chmod +x download_missing.sh move_to_library.sh
 ```
 
-### 8 — Run it
+### 8 — Run it (Docker)
+
+The backend and frontend run as containers, next to sockseek's one-shot `sldl` container:
 
 ```bash
-python3 backend/app.py          # Flask API on :5001
+docker compose up -d --build      # backend on :5001, frontend on :3002
+```
+
+Add these to `.env` first (alongside the settings above):
+
+| Key | What | Example |
+|---|---|---|
+| `REAPER_API_URL` | The address browsers on your network use to reach the backend (Tailscale or LAN IP, **not** `localhost`). Baked into the frontend at build time: after changing it, run `docker compose up -d --build`. | `http://100.90.7.0:5001` |
+| `DOCKER_GID` | The host's `docker` group id (`getent group docker`), default `107`. | `107` |
+| `REAPER_HOST_DIR` | Where this checkout lives on the host, default `/opt/reaper`. | `/opt/reaper` |
+
+How it fits together:
+- **Code is bind-mounted, not baked in.** The backend image only holds Python, beets and the Docker CLI; the checkout is mounted, along with the state the app writes (`.env`, `config.yml`, `config/sldl.conf`, `playlists/`). To deploy new code: `git pull && docker compose up -d --build`. The rebuild is a no-op unless a dependency or the frontend changed.
+- **The backend starts sockseek through the host's Docker daemon** (the socket is mounted in). That gives the backend container root-equivalent access to the host, which is acceptable only because Reaper is a no-auth tool on a trusted LAN/Tailscale network. Don't expose port 5001 beyond that.
+- **Host paths are mounted at the same path inside the backend** (the checkout, `REAPER_MEDIA_ROOT`, `REAPER_BEETSDIR`), because the paths it hands to the Docker daemon, and the music folder named in the shared beets config, are host paths. A `REAPER_INCOMING_DIR` outside the media root needs its own same-path volume, e.g. in a `docker-compose.override.yml`.
+- **Mounts are fixed when the container is created.** After changing the media root, beets dir or PUID/PGID in Settings, run `docker compose up -d` to recreate the backend.
+- The frontend listens on **3002**, not 3000: the server already has other containers on 3000 and 3001.
+
+#### Moving from the old systemd services
+
+```bash
+sudo systemctl disable --now reaper-backend reaper-frontend
+sudo rm /etc/systemd/system/reaper-backend.service /etc/systemd/system/reaper-frontend.service
+sudo systemctl daemon-reload
+cd /opt/reaper && git pull
+# add REAPER_API_URL (from deploy/.env), DOCKER_GID and REAPER_BEETSDIR to .env
+docker compose config --quiet && docker compose up -d --build
+```
+
+The old `venv/`, `deploy/.env`, `frontend/.env.production` and the nvm Node install are no longer used and can be deleted once the containers work.
+
+#### Local development
+
+```bash
+python3 backend/app.py          # Flask API on :5001 (venv with backend/requirements.txt)
 cd frontend && npm run dev      # wizard UI on :3000
 ```
-
-### 9 — Persistent deployment on the server (optional)
-
-To run the frontend as a systemd service on the homelab box instead of a
-manual `npm run dev` in a terminal, use the scripts in `deploy/`:
-
-```bash
-bash deploy/setup_frontend.sh              # installs Node 20 via nvm (Next.js 16 needs >=20.9.0), builds
-./deploy/install_frontend_service.sh       # installs + starts the reaper-frontend systemd service (needs sudo)
-```
-
-The service listens on port **3002**, not 3000 — the server already has other
-Docker containers bound to 3000 and 3001. `NEXT_PUBLIC_API_URL` is baked into
-the build at compile time (`frontend/.env.production`, gitignored), so
-`setup_frontend.sh` must be re-run (not just the systemd service restarted)
-whenever the backend's address changes.
-
----
-
-## The wizard
-
-The frontend walks through three steps per playlist:
-
-```
-1. Upload & Scan
-        │  Upload an Exportify CSV, optionally pick a rank column
-        │  Searches Navidrome for every track (core/scan.py)
-        │  → found_tracks.json, playlists/<slug>/missing_tracks.csv
-        ▼
-2. Download & Import
-        │  Cleans up artist/title strings for Soulseek search hits (core/cleanup.py)
-        │  Downloads missing tracks via Soulseek (download_missing.sh → sockseek/Docker)
-        │  Imports into the Music library via beets (move_to_library.sh)
-        ▼
-3. Finalize
-        │  Triggers a Navidrome rescan, waits for completion
-        │  Re-searches for newly imported tracks (core/rescan.py)
-        │  Creates or updates the playlist in Navidrome (core/create_playlist.py)
-```
-
-Each step streams live progress (per-track status, download log tail, rate-limit countdowns) to the UI. The dashboard also lists existing `playlists/<slug>/` directories so you can resume a playlist partway through, or delete one that hasn't been imported to Navidrome yet.
-
-**Do not** log into Soulseek locally while a download is running. The Docker container holds the session exclusively; it releases it with a 30-second cooldown after the download step finishes.
 
 ---
 
 ## Running scripts directly
 
-`download_missing.sh` and `move_to_library.sh` are also runnable standalone (useful in tmux for a long unattended run), independent of the webapp:
+`download_missing.sh` and `move_to_library.sh` are also runnable standalone (useful in tmux for a long unattended run), independent of the webapp. Run them inside the backend container, which has beets and the Docker CLI:
 
 ```bash
-./download_missing.sh --playlist "Hauraki Top 25"
-./move_to_library.sh
+docker compose exec reaper-backend ./download_missing.sh --playlist "Hauraki Top 25"
+docker compose exec reaper-backend ./move_to_library.sh
 ```
 
-`download_missing.sh` runs its own search-term cleanup pass and `docker compose build` at the start of every run (fast when nothing's changed, thanks to Docker layer cache). Everything else in the pipeline (scanning, rescanning, playlist creation) lives in `core/` and currently has no standalone entry point outside the webapp — trigger those steps from the UI.
+`download_missing.sh` runs its own search-term cleanup pass and builds the `sldl` image at the start of every run (fast when nothing's changed, thanks to Docker layer cache). Everything else in the pipeline (scanning, rescanning, playlist creation) lives in `core/` and currently has no standalone entry point outside the webapp — trigger those steps from the UI.
 
 ```bash
-tmux new-session -d -s reaper './download_missing.sh --playlist "Hauraki Top 25"' && tmux attach -t reaper
+tmux new-session -d -s reaper 'docker compose exec reaper-backend ./download_missing.sh --playlist "Hauraki Top 25"' && tmux attach -t reaper
 ```
 
 ---
@@ -217,7 +212,7 @@ The `Dockerfile` pins sockseek to a specific release tag. To upgrade:
 
 ```bash
 cd /opt/reaper
-docker compose build --no-cache
+docker compose --profile download build --no-cache sldl
 ```
 
 > **Note:** sockseek was previously named `sldl` and `slsk-batchdl`. GitHub redirects the old URLs to the current repo, but the project structure changed with each rename. Always pin to a release tag rather than `master` to avoid silent breakage between runs.
@@ -257,4 +252,4 @@ Check `playlists/<slug>/not_found.txt` after a run. Options for manual sourcing:
 - **CD ripping**: if you own the album
 
 **Docker build fails with `Project file does not exist`**
-sockseek has been renamed and restructured twice (formerly `slsk-batchdl` → `sldl` → `sockseek`). If the build breaks after a period of inactivity, check the [sockseek releases page](https://github.com/fiso64/sockseek/releases) and update the `--branch` tag and `.csproj` path in the `Dockerfile` to match the current repo structure, then rebuild with `docker compose build --no-cache`.
+sockseek has been renamed and restructured twice (formerly `slsk-batchdl` → `sldl` → `sockseek`). If the build breaks after a period of inactivity, check the [sockseek releases page](https://github.com/fiso64/sockseek/releases) and update the `--branch` tag and `.csproj` path in the `Dockerfile` to match the current repo structure, then rebuild with `docker compose --profile download build --no-cache sldl`.

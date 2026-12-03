@@ -10,6 +10,8 @@ It used to be a set of standalone numbered CLI scripts (`01_scan_navidrome.py`, 
 
 ## Running it
 
+On the server it runs in Docker (`docker compose up -d --build`; see README section 8): `reaper-backend` and `reaper-frontend` containers, plus the one-shot `sldl` service (behind the `download` profile) that `download_missing.sh` starts per download. Locally, for development:
+
 ```bash
 # Backend (Flask API)
 python3 backend/app.py          # binds 0.0.0.0:5001 — see backend/app.py for the AirPlay/port-5000 gotcha on macOS
@@ -56,14 +58,20 @@ Write tests first for `core/` and backend changes (`tests/`). The e2e tests run 
 
 **Config precedence**: `core/config.py`'s `load_config()` reads `config.yml` (gitignored, real credentials) merged over a `DEFAULTS` dict. Auth against Navidrome is Subsonic-style: `md5(password + salt)` with a hardcoded salt (`"reaper"`). The webapp's Settings page (`core/settings.py`) reads/writes `config.yml` and `config/sldl.conf` directly — it only touches the specific keys it manages and preserves everything else (comments in `sldl.conf`, unmanaged keys) untouched on save, except `config.yml` itself loses its comments on save (plain `yaml.safe_dump`, not comment-preserving).
 
+**Docker deployment** (`docker-compose.yml`): the backend container gets the host's Docker socket so `download_missing.sh` can keep calling `docker compose run sldl` (root-equivalent on the host — acceptable only for this no-auth LAN/Tailscale tool). Consequences that are easy to break:
+  - Every path the backend hands to Docker is resolved on the *host*, so the checkout, media root and beets dir are mounted at the **same path** inside the backend (`working_dir` = `REAPER_HOST_DIR`, default `/opt/reaper`). Don't remap them to tidy container paths.
+  - The backend is in the same compose project as `sldl`, so the scripts must never run an unscoped `docker compose down`/`build` — that would stop or rebuild the backend mid-job. `tests/test_download_missing_docker.py` guards this.
+  - Code is bind-mounted, not copied into the image; the image only carries dependencies. No `env_file`: the scripts and `core/settings.py` re-read `.env` on every run, but volume mounts only change when the container is recreated.
+
 **Media root and incoming dir**: `download_missing.sh`/`move_to_library.sh` derive `MUSIC_DIR` from `REAPER_MEDIA_ROOT` in a gitignored `.env` file (default `/mnt/media` if unset), which also feeds `docker-compose.yml`'s volume mount (`${REAPER_MEDIA_ROOT:-/mnt/media}:/data`). `INCOMING_DIR` defaults to `<media_root>/incoming` but is independently overridable via `REAPER_INCOMING_DIR` (e.g. to stage downloads on a different disk). Reaper itself only uses its `reaper/` subfolder: `download_missing.sh` computes and `export`s `REAPER_DOWNLOAD_DIR=<incoming>/reaper` so `docker-compose.yml` can mount it at `/data/incoming` (kept as a flat env-var reference there rather than a nested `${...:-...}` default, since Compose's interpolation doesn't reliably resolve nested variable references). `PUID`/`PGID` (also in `.env`, default `1000`/`1000`) must match the host owner of these folders or beets can't move what sockseek downloads — `docker-compose.yml`'s `user:` field and the backend's mismatch check (`backend/routes.py`'s `_check_uid_gid_mismatch`) both read these instead of a hardcoded value. These, plus `REAPER_BEETSDIR`, are settable via the webapp's Settings page or by hand-editing `.env`.
 
 **`sockseek` naming churn**: the upstream project has been renamed twice (`slsk-batchdl` → `sldl` → `sockseek`). The `Dockerfile` clones a pinned release tag rather than `master` specifically to survive this — when upgrading, update the `--branch` tag and the `.csproj` path together.
 
 **Dependency pinning, and where it's deliberately loose**:
 - `Dockerfile` pins sockseek to an exact release tag (currently `v3.0.4`) — this is load-bearing, not cosmetic: `backend/routes.py`'s progress-parsing regexes are matched against that specific version's log format, and an unpinned `master` clone would silently pick up upstream changes on every `docker compose build --no-cache`.
-- `deploy/setup_frontend.sh` pins Node to an exact patch (`NODE_VERSION="20.20.2"`), not just "20" — `nvm install 20` alone re-resolves to whatever the latest 20.x patch is at run time.
-- `frontend/package-lock.json` is committed and `setup_frontend.sh` uses `npm ci` (not `npm install`) — exact dependency versions, not just the `^`-ranges in `package.json`.
+- `frontend/Dockerfile` pins Node to an exact image tag (`node:20.20.2-slim`), `Dockerfile.backend` pins Python (`python:3.14.4-slim`) and the Docker CLI (`docker:29.10.1-cli`, matching the host's daemon).
+- `frontend/package-lock.json` is committed and the frontend image uses `npm ci` (not `npm install`) — exact dependency versions, not just the `^`-ranges in `package.json`.
+- `requirements-beets.txt` pins beets and its whole dependency tree to exactly what the Nicotine import watcher runs on ubuntwo (pipx venv). Both write `/opt/beets/library.db`; different beets versions would fight over schema migrations, so bump them together.
 - `requirements.txt`/`backend/requirements.txt`/`requirements-dev.txt` use exact `==` pins already.
 - Deliberately *not* pinned: the `.NET` base images in `Dockerfile` (`mcr.microsoft.com/dotnet/sdk:10.0`/`aspnet:10.0`, major.minor only) — official Microsoft images, patch-level updates within a minor version are expected to be safe, and pinning to a digest would mean manually chasing security patches.
 

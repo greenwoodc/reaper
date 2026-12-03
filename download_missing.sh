@@ -90,7 +90,12 @@ CSV_PATH="$PLAYLIST_DIR/missing_tracks.csv"
 # ── STEP 1: Build image via docker compose (idempotent, cache-aware) ─────────
 echo "► Ensuring slsk-batchdl image is current..."
 cd "$SCRIPT_DIR"
-docker compose build --quiet
+# Only ever touch the sldl service: this script usually runs inside the
+# reaper-backend container, in the same compose project as the backend and
+# frontend, so an unscoped build/down would rebuild or stop them mid-job.
+# sldl sits behind the `download` profile so `docker compose up -d` doesn't
+# start it; `run` activates it on its own.
+docker compose --profile download build --quiet sldl
 echo "✓ Image ready."
 
 # ── STEP 2: Check prerequisites ──────────────────────────────────────────────
@@ -226,11 +231,16 @@ fi
 # ── STEP 6: Container Safety Exit Cleanup ────────────────────────────────────
 echo ""
 echo "► Cleaning up Docker container..."
-docker compose down
-
-if docker container inspect sldl >/dev/null 2>&1; then
-    echo "⚠️  WARNING: Container still running! Forcing cleanup..."
-    docker compose kill sldl
+# `run --rm` removes the container when sockseek exits; this catches one left
+# behind by an interrupted run. Scoped to this project's sldl containers —
+# never `docker compose down`, which would stop the backend running us.
+_project="$(basename "$SCRIPT_DIR")"
+_leftover="$(docker ps -aq --filter "label=com.docker.compose.project=$_project" \
+    --filter "label=com.docker.compose.service=sldl")"
+if [ -n "$_leftover" ]; then
+    echo "⚠️  WARNING: sldl container still present! Forcing cleanup..."
+    # shellcheck disable=SC2086
+    docker rm -f $_leftover >/dev/null
 fi
 
 echo "✓ Soulseek session closed cleanly."

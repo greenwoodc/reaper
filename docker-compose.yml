@@ -1,10 +1,68 @@
+# Reaper: backend (Flask API), frontend (Next.js) and the one-shot sldl
+# (sockseek) downloader. Start/refresh the app with:
+#
+#   docker compose up -d --build
+#
+# Values come from .env (gitignored), which the webapp's Settings page also
+# edits. Mounts are interpolated when a container is created, so after
+# changing REAPER_MEDIA_ROOT / REAPER_BEETSDIR / PUID / PGID in Settings, run
+# `docker compose up -d` again to recreate the backend with the new mounts.
 services:
+  reaper-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    image: reaper-backend
+    container_name: reaper-backend
+    # Must match the host owner of the media/incoming folders and the beets
+    # library, or imports can't move or record files.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    # The backend runs download_missing.sh, which starts sldl through the
+    # host's Docker daemon. Socket access is root-equivalent on the host:
+    # acceptable for this no-auth, LAN/Tailscale-only tool, not beyond it.
+    # DOCKER_GID is the host's docker group id (`getent group docker`).
+    group_add:
+      - "${DOCKER_GID:-107}"
+    # Host paths at the same path inside: download_missing.sh hands paths to
+    # the host's Docker daemon (sldl's volumes), and the shared beets config
+    # names the host's music folder, so they must mean the same thing in
+    # here as out there. REAPER_HOST_DIR is where this checkout lives.
+    working_dir: ${REAPER_HOST_DIR:-/opt/reaper}
+    volumes:
+      - .:${REAPER_HOST_DIR:-/opt/reaper}
+      - ${REAPER_MEDIA_ROOT:-/mnt/media}:${REAPER_MEDIA_ROOT:-/mnt/media}
+      - ${REAPER_BEETSDIR:-/opt/beets}:${REAPER_BEETSDIR:-/opt/beets}
+      - /var/run/docker.sock:/var/run/docker.sock
+    # No env_file: the scripts and core/settings.py read .env from the
+    # checkout on every run, so Settings changes apply without a restart.
+    ports:
+      - "5001:5001"
+    restart: unless-stopped
+
+  reaper-frontend:
+    build:
+      context: frontend
+      args:
+        # Inlined into the browser bundle at build time: the address browsers
+        # on your network use to reach the backend (Tailscale or LAN IP, not
+        # localhost). Changing it needs `docker compose up -d --build`.
+        NEXT_PUBLIC_API_URL: ${REAPER_API_URL:?set REAPER_API_URL in .env to the backend address browsers use, e.g. http://100.x.x.x:5001}
+    image: reaper-frontend
+    container_name: reaper-frontend
+    ports:
+      - "3002:3002"
+    depends_on:
+      - reaper-backend
+    restart: unless-stopped
+
   sldl:
     build:
       context: .
       dockerfile: Dockerfile
     image: slsk-batchdl
-    container_name: sldl
+    # Not started by `docker compose up`: download_missing.sh runs it per
+    # download with `docker compose run --rm sldl`.
+    profiles: ["download"]
     # Must match the host owner of the media/incoming folders, or beets won't
     # be able to move/read what sockseek downloads. Defaults to 1000:1000
     # (the first non-system user on most Linux distros) — override PUID/PGID
@@ -21,7 +79,9 @@ services:
       # defaults to <media root>/incoming, overridable via REAPER_INCOMING_DIR).
       # Mounted as the container's /data/incoming (sldl.conf's `path`), so
       # sockseek can only write there, never into other tools' staging folders.
-      - ${REAPER_DOWNLOAD_DIR}:/data/incoming
+      # The default only keeps the file parseable for `up`/`build`, which
+      # don't export it.
+      - ${REAPER_DOWNLOAD_DIR:-/tmp/reaper-download-dir-unset}:/data/incoming
     ports:
       - "54880-54881:54880-54881/tcp"
       - "54880-54881:54880-54881/udp"

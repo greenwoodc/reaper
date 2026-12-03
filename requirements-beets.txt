@@ -1,0 +1,26 @@
+# beets for the reaper-backend image, in its own venv. Pinned to exactly what
+# the Nicotine import watcher runs on ubuntwo (pipx venv, `pip freeze`), so
+# both write the shared /opt/beets/library.db with the same beets version:
+# two versions on one library would fight over schema migrations.
+# Bump together with the watcher's install.
+beets==2.14.1
+certifi==2026.7.22
+charset-normalizer==3.5.2
+confuse==2.3.0
+filetype==1.2.0
+idna==3.20
+jellyfish==1.2.1
+lap==0.5.13
+mediafile==0.17.0
+mutagen==1.48.1
+numpy==2.5.4
+packaging==26.3
+pillow==12.3.0
+platformdirs==4.13.3
+pyrate-limiter==4.5.0
+PyYAML==6.0.3
+requests==2.34.2
+requests-ratelimiter==0.10.0
+typing_extensions==4.16.0
+Unidecode==1.4.0
+urllib3==2.8.0
