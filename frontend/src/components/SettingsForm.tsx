@@ -76,6 +76,7 @@ export default function SettingsForm() {
   const [skipExisting, setSkipExisting] = useState(true);
   const [mediaRoot, setMediaRoot] = useState("");
   const [incomingDir, setIncomingDir] = useState("");
+  const [beetsdir, setBeetsdir] = useState("");
   const [puid, setPuid] = useState("1000");
   const [pgid, setPgid] = useState("1000");
   const [concurrentJobs, setConcurrentJobs] = useState("3");
@@ -107,6 +108,7 @@ export default function SettingsForm() {
         setSkipExisting(s.download.skip_existing);
         setMediaRoot(s.paths.media_root);
         setIncomingDir(s.paths.incoming_dir);
+        setBeetsdir(s.paths.beetsdir);
         setPuid(s.paths.puid);
         setPgid(s.paths.pgid);
         setConcurrentJobs(s.advanced.concurrent_jobs);
@@ -157,7 +159,7 @@ export default function SettingsForm() {
         max_stale_time: Number(maxStaleTime),
         fast_search: fastSearch,
       },
-      paths: { media_root: mediaRoot, incoming_dir: incomingDir, puid, pgid },
+      paths: { media_root: mediaRoot, incoming_dir: incomingDir, beetsdir, puid, pgid },
     };
 
     try {
@@ -360,8 +362,31 @@ export default function SettingsForm() {
         </Field>
         <p id={`${hintId}-incoming`} className="text-xs text-[var(--color-muted)]">
           Staging area for fresh downloads awaiting beets import. Defaults to an <code>incoming/</code> subfolder of
-          the media root above, but can point elsewhere (e.g. a faster disk). It&rsquo;s mounted into the Soulseek
-          container separately from the media root.
+          the media root above, but can point elsewhere (e.g. a faster disk). Reaper only downloads into, and imports
+          from, its own <code>reaper/</code> subfolder
+          {settings?.paths.download_dir ? (
+            <>
+              {" "}
+              (<code>{settings.paths.download_dir}</code>)
+            </>
+          ) : null}
+          , so other tools can stage downloads alongside it.
+        </p>
+        <Field label="Shared beets library directory (BEETSDIR)">
+          <input
+            type="text"
+            value={beetsdir}
+            onChange={(e) => setBeetsdir(e.target.value)}
+            placeholder="/opt/beets"
+            aria-describedby={`${hintId}-beetsdir`}
+            className={inputClass}
+          />
+        </Field>
+        <p id={`${hintId}-beetsdir`} className="text-xs text-[var(--color-muted)]">
+          The beets library that holds your whole music folder (the directory with its <code>config.yaml</code> and{" "}
+          <code>library.db</code>). Imports refuse to run until this is set, and the config must have{" "}
+          <code>duplicate_action: skip</code>, <code>move: yes</code> and <code>write: yes</code> under{" "}
+          <code>import:</code>. Tracks already in the library are skipped and removed from the download folder.
         </p>
         <div className="grid grid-cols-2 gap-4">
           <Field label="User ID (PUID)">
