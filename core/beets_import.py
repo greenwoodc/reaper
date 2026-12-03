@@ -137,7 +137,7 @@ def audio_files(folder: Path) -> list[Path]:
     return sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS)
 
 
-def _library_index(library: Path, music_dir: Path) -> dict[tuple[str, str], Path]:
+def _library_index(library: Path, music_dir: Path) -> dict[tuple[str, str], list[Path]]:
     # Read-only URI: never takes a write lock on the shared library, which
     # the Nicotine watcher may be importing into at the same time.
     db = sqlite3.connect(f"{library.as_uri()}?mode=ro", uri=True)
@@ -150,7 +150,8 @@ def _library_index(library: Path, music_dir: Path) -> dict[tuple[str, str], Path
         if isinstance(raw_path, bytes):
             raw_path = os.fsdecode(raw_path)
         path = Path(raw_path or "")
-        index.setdefault((track_key(artist), track_key(title)), path if path.is_absolute() else music_dir / path)
+        index.setdefault((track_key(artist), track_key(title)), []).append(
+            path if path.is_absolute() else music_dir / path)
     return index
 
 
@@ -165,7 +166,11 @@ def find_library_duplicates(download_dir: Path, library: Path, music_dir: Path,
         tags = read_tags(path)
         if not tags:
             continue
-        existing = index.get((track_key(tags[0]), track_key(tags[1])))
+        # Only a library file that's really on disk counts: a stale row (file
+        # moved or quarantined, db not updated) would otherwise get the
+        # download deleted and leave the track nowhere.
+        candidates = index.get((track_key(tags[0]), track_key(tags[1])), [])
+        existing = next((c for c in candidates if c.is_file()), None)
         if existing is not None:
             dups.append((path, existing))
     return dups

@@ -49,30 +49,41 @@ def test_track_key_keeps_versions_distinct(a, b):
     assert track_key(a) != track_key(b)
 
 
+def test_stale_library_row_without_a_file_is_not_a_duplicate(tmp_path):
+    # e.g. the library file was quarantined or moved and the db not updated:
+    # deleting the download would leave the track nowhere.
+    lib = make_library(tmp_path / "library.db", [(b"Jet/Get Born/gone.mp3", "Jet", "Shine On", 1)])
+    touch(tmp_path / "dl/a.mp3")
+    assert find_library_duplicates(tmp_path / "dl", lib, tmp_path / "music",
+                                   read_tags=lambda p: ("Jet", "Shine On")) == []
+
+
 def test_finds_download_already_in_an_album(tmp_path):
     lib = make_library(tmp_path / "library.db", [
         (b"Jet/Get Born/01 Take It or Leave It.mp3", "Jet", "Take It or Leave It", 7),
         (b"Jet/Get Born/02 Cold Hard Bitch.mp3", "Jet", "Cold Hard Bitch", 7),
     ])
+    music = tmp_path / "music"
+    touch(music / "Jet/Get Born/01 Take It or Leave It.mp3")
+    touch(music / "Jet/Get Born/02 Cold Hard Bitch.mp3")
     download = touch(tmp_path / "dl/Jet/Get Born/Jet - Take It Or Leave It.flac")
     other = touch(tmp_path / "dl/Jet/Shine On/Jet - Shine On.flac")
     tags = {download: ("Jet", "Take It Or Leave It"), other: ("Jet", "Shine On")}
 
-    dups = find_library_duplicates(tmp_path / "dl", lib, Path("/music"), read_tags=tags.get)
+    dups = find_library_duplicates(tmp_path / "dl", lib, music, read_tags=tags.get)
 
-    assert dups == [(download, Path("/music/Jet/Get Born/01 Take It or Leave It.mp3"))]
+    assert dups == [(download, music / "Jet/Get Born/01 Take It or Leave It.mp3")]
 
 
 def test_finds_download_already_a_singleton_and_keeps_absolute_paths(tmp_path):
-    lib = make_library(tmp_path / "library.db", [
-        (b"/old/Non-Album/Seether/Gasoline.flac", "Seether", "Gasoline", None),
-    ])
+    existing = touch(tmp_path / "old/Non-Album/Seether/Gasoline.flac")
+    lib = make_library(tmp_path / "library.db", [(bytes(existing), "Seether", "Gasoline", None)])
     download = touch(tmp_path / "dl/Seether - Gasoline.mp3")
 
     dups = find_library_duplicates(tmp_path / "dl", lib, Path("/music"),
                                    read_tags=lambda p: ("seether", "GASOLINE"))
 
-    assert dups == [(download, Path("/old/Non-Album/Seether/Gasoline.flac"))]
+    assert dups == [(download, existing)]
 
 
 def test_artist_must_match_too(tmp_path):

@@ -32,6 +32,7 @@ def env(tmp_path):
                (b"Jet/Get Born/01 Take It or Leave It.mp3", "Jet", "Take It or Leave It", 1))
     db.commit()
     db.close()
+    touch(tmp_path / "Music/Jet/Get Born/01 Take It or Leave It.mp3")
     cfg = SharedBeetsConfig(beetsdir=beetsdir, library=library, directory=tmp_path / "Music",
                             import_log=beetsdir / "import.log")
     (beetsdir / "import.log").write_text("import started Mon Dec  1 10:00:00 2026\n")
