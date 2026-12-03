@@ -16,10 +16,12 @@ services:
     volumes:
       - ./config:/config
       - ${REAPER_MEDIA_ROOT:-/mnt/media}:/data
-      # INCOMING_DIR is exported by download_missing.sh (defaults to
-      # <media root>/incoming, overridable via REAPER_INCOMING_DIR) — mounted
-      # separately so it can live on a different disk than the rest of /data.
-      - ${INCOMING_DIR}:/data/incoming
+      # REAPER_DOWNLOAD_DIR is exported by download_missing.sh: Reaper's own
+      # subfolder of the incoming dir (<incoming>/reaper, where incoming
+      # defaults to <media root>/incoming, overridable via REAPER_INCOMING_DIR).
+      # Mounted as the container's /data/incoming (sldl.conf's `path`), so
+      # sockseek can only write there, never into other tools' staging folders.
+      - ${REAPER_DOWNLOAD_DIR}:/data/incoming
     ports:
       - "54880-54881:54880-54881/tcp"
       - "54880-54881:54880-54881/udp"

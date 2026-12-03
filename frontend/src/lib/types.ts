@@ -137,6 +137,10 @@ export interface Settings {
   paths: {
     media_root: string;
     incoming_dir: string;
+    /** Reaper's own subfolder of incoming_dir — downloads and imports use only this. */
+    download_dir: string;
+    /** Shared beets library directory (REAPER_BEETSDIR); "" = not set, imports refuse to run. */
+    beetsdir: string;
     puid: string;
     pgid: string;
   };
@@ -164,5 +168,5 @@ export interface SettingsUpdate {
     max_stale_time: number;
     fast_search: boolean;
   }>;
-  paths?: Partial<{ media_root: string; incoming_dir: string; puid: string; pgid: string }>;
+  paths?: Partial<{ media_root: string; incoming_dir: string; beetsdir: string; puid: string; pgid: string }>;
 }

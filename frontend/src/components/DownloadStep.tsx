@@ -107,12 +107,25 @@ export default function DownloadStep({ slug, onDone }: DownloadStepProps) {
   }
 
   if (job?.status === "done") {
-    const skipped = (job.result as { skipped?: boolean } | null)?.skipped;
+    const result = job.result as {
+      skipped?: boolean;
+      imported?: number;
+      duplicates?: number;
+      not_imported?: number;
+    } | null;
+    const skipped = result?.skipped;
     return (
       <div className="flex flex-col items-center gap-6 text-center">
         <p role="status" className="text-lg font-medium text-[var(--color-text)]">
           {skipped ? "Nothing to download" : "Download & import complete"}
         </p>
+        {!skipped && result?.imported !== undefined ? (
+          <p className="text-sm text-[var(--color-muted)]">
+            {result.imported} imported · {result.duplicates} already in your library (skipped) ·{" "}
+            {result.not_imported} not imported
+            {result.not_imported ? " (left in the download folder, see the job log)" : ""}
+          </p>
+        ) : null}
         <button type="button" onClick={onDone} className={btnPrimary}>
           Continue to Finalize
         </button>

@@ -4,6 +4,11 @@
 #
 # Usage:
 #   ./move_to_library.sh
+#
+# Imports only Reaper's own download folder (<incoming>/reaper) into the
+# shared beets library at REAPER_BEETSDIR, never beets' default
+# ~/.config/beets library. Tracks already in the library are removed from the
+# download folder and reported as duplicates (see core/beets_import.py).
 
 set -euo pipefail
 
@@ -22,15 +27,32 @@ if [ -f "$SCRIPT_DIR/.env" ]; then
 fi
 MEDIA_ROOT="${REAPER_MEDIA_ROOT:-/mnt/media}"
 INCOMING_DIR="${REAPER_INCOMING_DIR:-$MEDIA_ROOT/incoming}"
+# Must match download_missing.sh and core/settings.py's DOWNLOAD_SUBDIR.
+DOWNLOAD_DIR="${INCOMING_DIR%/}/reaper"
+PYTHON="${REAPER_PYTHON:-python3}"
 
-echo "► Cleaning up any incomplete downloads..."
-find "$INCOMING_DIR" -name "*.incomplete" -delete
+# Refuse before touching anything: without the shared library, beets would
+# use ~/.config/beets, which knows nothing about the rest of the music
+# folder, so its duplicate check can't fire.
+if [ -z "${REAPER_BEETSDIR:-}" ]; then
+    echo "❌ REAPER_BEETSDIR is not set. Point it at the shared beets library directory (config.yaml + library.db) in Settings or .env." >&2
+    exit 1
+fi
+if [ ! -f "$REAPER_BEETSDIR/config.yaml" ]; then
+    echo "❌ No beets config.yaml in REAPER_BEETSDIR ($REAPER_BEETSDIR)." >&2
+    exit 1
+fi
+export BEETSDIR="$REAPER_BEETSDIR"
+
+if [ ! -d "$DOWNLOAD_DIR" ]; then
+    echo "Nothing to import: $DOWNLOAD_DIR doesn't exist."
+    echo "IMPORT SUMMARY: imported=0 duplicates=0 not_imported=0"
+    exit 0
+fi
+
+echo "► Cleaning up any incomplete downloads in $DOWNLOAD_DIR..."
+find "$DOWNLOAD_DIR" -name "*.incomplete" -delete
 echo "✓ Incomplete files removed."
-
-echo ""
-echo "► Running beets import on: $INCOMING_DIR"
-echo "  (duplicates will be skipped and cleaned up automatically)"
-echo ""
 
 # beets 2.x moved MusicBrainz out of core into a plugin that must be listed
 # under `plugins:`. Without it every lookup returns 0 candidates and quiet
@@ -39,26 +61,15 @@ echo ""
 BEET_VERSION_OUT="$(beet version)"
 BEET_MAJOR="$(sed -n 's/^beets version \([0-9]*\).*/\1/p' <<<"$BEET_VERSION_OUT")"
 if [ "${BEET_MAJOR:-0}" -ge 2 ] && ! grep -qE '^plugins:.*\bmusicbrainz\b' <<<"$BEET_VERSION_OUT"; then
-    echo "✗ beets ${BEET_MAJOR}.x has no MusicBrainz metadata source enabled — add 'musicbrainz' to 'plugins:' in your beets config (beet config -p), or every import will be skipped." >&2
+    echo "✗ beets ${BEET_MAJOR}.x has no MusicBrainz metadata source enabled — add 'musicbrainz' to 'plugins:' in $BEETSDIR/config.yaml, or every import will be skipped." >&2
     exit 1
 fi
 
-rm -f ~/.config/beets/state.pickle
-beet import -q --singletons "$INCOMING_DIR"
-
 echo ""
-echo "► Cleaning up empty directories in incoming..."
-find "$INCOMING_DIR" -type d -empty -delete
-echo "✓ Done."
-
+echo "► Importing $DOWNLOAD_DIR into the shared beets library ($BEETSDIR)"
 echo ""
-REMAINING=$(find "$INCOMING_DIR" -type f | wc -l | tr -d ' ')
-if [ "$REMAINING" -gt 0 ]; then
-    echo "⚠️  $REMAINING files remain in incoming (check beets-import.log for details):"
-    find "$INCOMING_DIR" -type f | head -10
-else
-    echo "✓ Incoming directory is clear."
-fi
+cd "$SCRIPT_DIR"
+"$PYTHON" -m core.beets_import --download-dir "$DOWNLOAD_DIR"
 
 echo ""
 echo "Next: finalize the playlist from the webapp (rescan + create/update in Navidrome)."

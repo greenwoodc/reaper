@@ -12,6 +12,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -19,6 +20,7 @@ from pathlib import Path
 from flask import Blueprint, jsonify, request
 from werkzeug.utils import secure_filename
 
+from core.beets_import import parse_summary_line
 from core.config import load_config, slugify
 from core.scan import run_scan
 from core.cleanup import clean_missing_csv
@@ -396,13 +398,25 @@ def _download_job(job, slug: str, playlist_name: str, assume_yes: bool):
     job.total = 0
     job.message = "Importing downloaded files with beets..."
 
-    rc, detail = _stream_subprocess(job, ["./move_to_library.sh"], cwd=".")
+    # REAPER_PYTHON: the script's duplicate check (core.beets_import) needs
+    # this venv's packages (mutagen, PyYAML), not whatever python3 is on PATH.
+    rc, detail = _stream_subprocess(job, ["./move_to_library.sh"], cwd=".",
+                                    extra_env={"REAPER_PYTHON": sys.executable})
     if rc != 0:
         raise RuntimeError(f"Import failed: {detail}" if detail else f"move_to_library.sh exited with code {rc}")
 
+    # Search the whole (capped) log from the end: only the import prints a summary.
+    summary = next((s for line in reversed(job.log) if (s := parse_summary_line(line))), None)
     job.phase = "done"
-    job.message = "Download and import complete."
     job.result = {"total_tracks": total_tracks}
+    if summary:
+        job.result.update(imported=summary.imported, duplicates=summary.duplicates,
+                          not_imported=summary.not_imported)
+        job.message = (f"Download and import complete: {summary.imported} imported, "
+                       f"{summary.duplicates} duplicates skipped (already in library), "
+                       f"{summary.not_imported} not imported.")
+    else:
+        job.message = "Download and import complete."
 
 
 @api_bp.post("/playlists/<slug>/download")
