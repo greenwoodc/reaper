@@ -20,7 +20,9 @@ def normalise(s: str) -> str:
     s = s.lower()
 
     # 1. Remove anything in parentheses that looks like metadata
-    s = re.sub(r'\(.*?(remaster|remastered|deluxe|edition|version|mix|mono|stereo|live|feat|bonus|original|studio|20\d{2}|19\d{2}).*?\)', '', s)
+    #    ("edit"/"extended" catch library titles like "Waves (Robin Schulz radio
+    #    edit)" that Spotify lists as plain "Waves".)
+    s = re.sub(r'\(.*?(remaster|remastered|deluxe|edition|version|mix|mono|stereo|live|feat|bonus|original|studio|edit|extended|20\d{2}|19\d{2}).*?\)', '', s)
 
     # 2. Right-side split for hyphens to handle "Orange Crush - Remaster" vs "Thirty-Three"
     if " - " in s:
@@ -41,6 +43,23 @@ def normalise(s: str) -> str:
     return s.strip()
 
 
+def _strip_parentheticals(s: str) -> str:
+    """'Ghosts (How Can I Move On)' -> 'Ghosts'. Libraries often carry a
+    subtitle that Spotify leaves off the title."""
+    return re.sub(r'\s*[\(\[][^\)\]]*[\)\]]', '', s).strip()
+
+
+def _artist_in_credit(primary: str, credit: str) -> bool:
+    """Is the primary artist part of a joint credit ("Rihanna" in "Rihanna
+    feat. Calvin Harris")? Short names ("mgk", "Sia") must match as a whole
+    word, so they don't hit inside unrelated names ("Asian Dub Foundation")."""
+    if not primary:
+        return False
+    if len(primary) > 3:
+        return primary in credit
+    return re.search(rf'\b{re.escape(primary)}\b', credit) is not None
+
+
 def score_song(song: dict, clean_t: str, cleaned_artists: list, primary_artist: str) -> float:
     """Unified engine matching Phase 1 calculations precisely."""
     s_title = song.get("title", "")
@@ -50,6 +69,9 @@ def score_song(song: dict, clean_t: str, cleaned_artists: list, primary_artist: 
     norm_s_artist = normalise(s_artist)
 
     t_score = fuzzy(clean_t, norm_s_title)
+    base_s_title = normalise(_strip_parentheticals(s_title))
+    if base_s_title:
+        t_score = max(t_score, fuzzy(clean_t, base_s_title))
     norm_primary = normalise(primary_artist)
 
     is_csv_shihad = norm_primary in ["shihad", "pacifier"]
@@ -62,7 +84,7 @@ def score_song(song: dict, clean_t: str, cleaned_artists: list, primary_artist: 
 
     # Boost if primary artist is contained within a featured-artist tag
     # e.g. "Rihanna" contained in "Rihanna feat. Calvin Harris"
-    if norm_primary in norm_s_artist and len(norm_primary) > 3:
+    if _artist_in_credit(norm_primary, norm_s_artist):
         a_score = max(a_score, 0.90)
 
     if norm_s_artist == "various artists" and norm_primary in norm_s_title:
