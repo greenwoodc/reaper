@@ -27,9 +27,11 @@ reaper/
 ├── Dockerfile                     ← builds sockseek image (pinned to release tag)
 ├── docker-compose.yml
 ├── config.yml                     ← Navidrome credentials & pipeline settings (gitignored; copy from config.example.yaml)
-├── .env                           ← REAPER_MEDIA_ROOT, REAPER_INCOMING_DIR, PUID, PGID (gitignored)
+├── .env                           ← REAPER_MEDIA_ROOT, REAPER_INCOMING_DIR, REAPER_BEETSDIR, PUID, PGID (gitignored)
 ├── download_missing.sh            ← Soulseek download via sockseek (Docker)
-└── move_to_library.sh             ← beets import into the Music library
+├── move_to_library.sh             ← beets import into the Music library (shared library, duplicate-safe)
+├── core/beets_import.py           ← duplicate check + beets run + result report
+└── tests/                         ← pytest suite (pip install -r requirements-dev.txt; pytest)
 ```
 
 ---
@@ -93,15 +95,42 @@ Also settable from the webapp's Settings page. If it's wrong, the webapp warns a
 
 Set `REAPER_MEDIA_ROOT` in `.env` (defaults to `/mnt/media` if unset) — the host directory Docker mounts as `/data`, expecting a `Music/` subfolder (your library). Also settable from the webapp's Settings page.
 
-Downloads land in an `incoming/` staging folder before beets imports them — by default a subfolder of the media root, but you can point it elsewhere (e.g. a different/faster disk) with `REAPER_INCOMING_DIR`, in `.env` or the Settings page.
+Downloads land in an `incoming/` staging folder before beets imports them — by default a subfolder of the media root, but you can point it elsewhere (e.g. a different/faster disk) with `REAPER_INCOMING_DIR`, in `.env` or the Settings page. Reaper only ever uses its own **`reaper/` subfolder** of it (`<incoming>/reaper`): sockseek downloads there and the import reads only from there, so other tools (e.g. Nicotine's `incoming/nicotine`, or partial downloads in `incoming/incomplete`) can share the incoming folder safely.
 
-### 6 — Beets config
+### 6 — Shared beets library
 
-```bash
-cp beets_config.yaml.example ~/.config/beets/config.yaml
+Reaper imports into **the same beets library that holds your whole music folder**, not a private one. beets only checks for duplicates against tracks in its own library, so a separate Reaper library can't see what's already in the folder; that's how Reaper used to file second copies under `Non-Album/` or as `Title.1.flac`.
+
+Set `REAPER_BEETSDIR` (in `.env` or the Settings page) to that library's directory: the one holding its `config.yaml` and `library.db`. Reaper exports it as `BEETSDIR` for the import. **Imports refuse to run** if it's unset, has no `config.yaml`, or the library file doesn't exist. Reaper never falls back to `~/.config/beets`.
+
+The shared `config.yaml` is yours to manage (Reaper doesn't ship or override it), but Reaper checks it contains:
+
+```yaml
+plugins: musicbrainz ...        # beets 2.x: without it every lookup finds nothing
+import:
+    move: yes                   # move files out of the download folder
+    write: yes                  # write the matched tags into the files
+    duplicate_action: skip      # never import a second copy
 ```
 
-Then edit the `directory:` path to match your actual media root's `Music/` subfolder, and review the rest — beets handles importing downloaded tracks into your library, and this file lives entirely outside this repo (beets is a separate tool). `chroma`/`acoustid` are optional (better fingerprint-based matching) and disabled by default; enabling them needs a free AcoustID API key, everything else needs no credentials.
+Recommended (what Reaper's own files are filed as): `paths: singleton: Non-Album/$artist/$title`.
+
+How an import treats duplicates:
+- Before beets runs, Reaper compares each download's artist and title tags against **every** item in the library, album tracks included, and removes matches from the download folder. This is needed because beets' duplicate check for a singleton import only looks at other singletons, so a track already on an album would otherwise be filed again. The comparison ignores case, punctuation, spacing and accents, but `Song (Live)` or `Song - 2011 Remaster` still counts as a different track from `Song`.
+- beets then imports the rest as singletons. Anything it skips as a duplicate is removed too. (beets 2.14 logs those as `duplicate-keep` even though it skipped them.)
+- Anything beets couldn't confidently match stays in `<incoming>/reaper` and is listed in the job log. The download step shows imported / duplicate / not-imported counts.
+
+The library is read with a read-only SQLite connection, and beets runs with `--noresume --noincremental`, so Reaper doesn't touch the shared library's resume state.
+
+Install the Python requirements (`pip install -r requirements.txt` in the backend's venv): the duplicate check reads tags with `mutagen`.
+
+#### Migrating an existing install
+
+1. `pip install -r requirements.txt` in the backend venv (adds `mutagen`).
+2. Set `REAPER_BEETSDIR` to the shared library and check its config has the three `import:` settings above.
+3. Retire Reaper's old `~/.config/beets` library: don't import it into the shared one. Reaper stops using it as soon as `REAPER_BEETSDIR` is set.
+4. Files left directly in `<incoming>/` by earlier runs are no longer imported (only `<incoming>/reaper` is). Move any you still want into `<incoming>/reaper`, or import them by hand.
+5. `config/sldl.conf`'s `path = /data/incoming` stays as it is: `docker-compose.yml` now mounts `<incoming>/reaper` there.
 
 ### 7 — Script permissions
 
@@ -206,15 +235,14 @@ Reduce `searches-per-time` and `concurrent-searches` in `sldl.conf`. The pipelin
 **Files not moving from incoming after beets import**
 Check file ownership — sockseek must run as your user (`PUID`/`PGID` in `.env`, see Setup step 4). Files written as the wrong user cannot be moved by beets. Fix existing files with:
 ```bash
-sudo chown -R $(id -u):$(id -g) <your incoming dir>/
+sudo chown -R $(id -u):$(id -g) <your incoming dir>/reaper/
 ```
 
-**Beets skipping everything**
-Clear the incremental state and retry:
-```bash
-rm -f ~/.config/beets/state.pickle
-./move_to_library.sh
-```
+**Import refuses to run ("REAPER_BEETSDIR is not set" / "isn't set up for Reaper imports")**
+Set `REAPER_BEETSDIR` in Settings or `.env`, and make sure the shared `config.yaml` has `import: move: yes`, `write: yes` and `duplicate_action: skip` (see Setup step 6). The error names the setting that's wrong.
+
+**Files left in `<incoming>/reaper` after an import**
+The job log lists each one. "No confident MusicBrainz match" means beets (quiet mode) wasn't sure what release the file belongs to; import it by hand with `BEETSDIR=<shared dir> beet import <file>` to choose a match. Duplicates are never left behind: they're removed and counted as "already in your library".
 
 **Tracks downloaded but not appearing in Navidrome after Finalize**
 Check that Navidrome's music folder path covers your media root's `Music/` subfolder. The Finalize step triggers a rescan automatically — if tracks still don't appear, trigger a manual scan in Navidrome → Settings → Library → Scan now.
