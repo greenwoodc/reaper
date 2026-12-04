@@ -184,11 +184,10 @@ Before Docker, the backend and frontend ran as two systemd services, `reaper-bac
 
    ```bash
    systemctl list-unit-files 'reaper-*'     # expect "0 unit files listed"
-   pgrep -af 'backend/app.py|next-server'   # expect no output
    sudo ss -ltnp | grep -E ':(5001|3002) '  # expect no output
    ```
 
-   If a process is still listening (an old manually started copy, or an orphaned `next-server`, which the old install script used to clean up), stop it with `pkill -f 'backend/app.py'` or `pkill -f next-server`.
+   If something is still listening on 5001 or 3002, the last column names the process. Kill only that PID: an old manually started `backend/app.py`, or an orphaned `next-server` (which the old install script used to clean up). Don't `pkill -f next-server`: other Next.js apps on the server (Homepage, for one) run a `next-server` process too.
 
 4. Pull the new code, add the new settings to `.env` and start the containers:
 
