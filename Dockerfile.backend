@@ -5,9 +5,10 @@
 #
 # The code itself isn't copied in: docker-compose.yml bind-mounts the
 # checkout, which also holds the state the app writes (.env, config.yml,
-# config/sldl.conf, playlists/, uploads/). Deploying new code is
-# `git pull && docker compose up -d --build`; the image only changes when a
-# dependency does.
+# config/sldl.conf, playlists/, uploads/). The image only changes when a
+# dependency does, so deploying new code is `git pull && docker compose up -d
+# --build && docker compose restart reaper-backend`: without the restart,
+# the running backend keeps the old code.
 
 # Matches the host's Docker version (29.10.1 on ubuntwo).
 FROM docker:29.10.1-cli AS docker-cli
