@@ -104,3 +104,52 @@ def test_import_lock_wait_and_timeout_reach_the_ui(playlist, monkeypatch, tmp_pa
     assert str(e.value).startswith("Import failed: another import holds /opt/beets/import.lock")
     assert "downloads are still in" in str(e.value)
     assert any(m and m.startswith("Waiting for the shared import lock") for m in messages + [job.message])
+
+
+def test_job_flags_the_import_lock_wait_until_the_import_moves_on(tmp_path):
+    """job.waiting_for_import_lock drives the download step's headline: set
+    by move_to_library.sh's wait line, cleared by the next line it prints."""
+    script = tmp_path / "fake_import.sh"
+    flag_file = tmp_path / "flags"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo '► Importing /m/incoming/reaper into the shared beets library (/opt/beets)'\n"
+        "echo 'Waiting for the shared import lock /opt/beets/import.lock (another beets import is running)...'\n"
+        "echo 'Running beets on 3 file(s) into the shared library (/opt/beets)...'\n"
+        "echo 'IMPORT SUMMARY: imported=3 duplicates=0 not_imported=0'\n")
+    script.chmod(0o755)
+    job = Job(id="j", kind="download", playlist_slug="mix")
+    seen = []
+    orig_append = job.append_log
+
+    def append_log(line):
+        orig_append(line)
+        seen.append((line[:20], job.to_public_dict()["waiting_for_import_lock"]))
+    job.append_log = append_log
+
+    rc, _ = routes._stream_subprocess(job, [str(script)], cwd=str(tmp_path))
+
+    assert rc == 0
+    # The flag is read after each line is appended, before that line is
+    # parsed, so each entry shows the state set by the line before it.
+    assert [flag for _, flag in seen] == [False, False, True, False]
+    assert job.to_public_dict()["waiting_for_import_lock"] is False
+
+
+def test_backend_recognises_the_lock_wait_line_core_prints(tmp_path):
+    # Guards the coupling: rewording the message in core.beets_import must
+    # not silently stop the UI noticing the wait.
+    import fcntl
+    import os
+    from core.beets_import import ImportLockTimeout, shared_import_lock
+    lock = tmp_path / "import.lock"
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o664)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    printed = []
+    try:
+        with pytest.raises(ImportLockTimeout):
+            with shared_import_lock(lock, timeout=0.1, poll=0.02, out=printed.append):
+                pass
+    finally:
+        os.close(fd)
+    assert printed and routes._LOCK_WAIT_RE.match(printed[0])

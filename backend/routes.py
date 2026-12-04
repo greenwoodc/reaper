@@ -288,6 +288,9 @@ def _stream_subprocess(job, args, cwd, extra_env=None, total_tracks=None):
         line = line.rstrip("\n")
         job.append_log(line)
         if line.strip():
+            # core.beets_import prints this while another import holds the
+            # shared lock; any later line means the wait is over.
+            job.waiting_for_import_lock = bool(_LOCK_WAIT_RE.match(line.strip()))
             last_line = line.strip()
             if _PROBLEM_LINE_RE.search(line):
                 last_problem = line.strip()
@@ -329,8 +332,12 @@ def _stream_subprocess(job, args, cwd, extra_env=None, total_tracks=None):
 
     proc.wait()
     job.proc = None
+    job.waiting_for_import_lock = False
     return proc.returncode, _clean_failure_line(last_problem or last_line)
 
+
+# core.beets_import's line while it waits for the shared beets import lock.
+_LOCK_WAIT_RE = re.compile(r'^Waiting for the shared import lock ')
 
 # Lines worth showing as the reason a script failed, rather than its exit code.
 _PROBLEM_LINE_RE = re.compile(r'❌|error|not found|denied|no such file|cannot|failed to', re.IGNORECASE)

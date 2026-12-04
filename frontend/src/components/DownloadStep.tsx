@@ -210,15 +210,29 @@ export default function DownloadStep({ slug, onDone }: DownloadStepProps) {
           label="Download progress"
         />
         <div role="status" className="flex flex-col items-center gap-1">
-          <p className="max-w-sm break-words text-center text-sm text-[var(--color-muted)]">
-            {PHASE_LABELS[job.phase] || job.message || "Working..."}
-          </p>
-          {/* The import's latest line, e.g. "Waiting for the shared import lock
-              ..." while another beets import (the Nicotine watcher) holds it. */}
-          {job.phase === "importing" && job.message && job.message !== PHASE_LABELS.importing && (
-            <p className="max-w-md break-words text-center text-xs text-[var(--color-muted)]">
-              {job.message}
-            </p>
+          {job.waiting_for_import_lock ? (
+            <>
+              <p className="max-w-sm break-words text-center text-sm font-medium text-[var(--color-text)]">
+                Waiting for another import to finish...
+              </p>
+              <p className="max-w-md break-words text-center text-xs text-[var(--color-muted)]">
+                Another beets import (usually the Nicotine watcher) is using the shared library.
+                Reaper imports as soon as it&rsquo;s done, and gives up after 30 minutes, leaving your
+                downloads in place.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="max-w-sm break-words text-center text-sm text-[var(--color-muted)]">
+                {PHASE_LABELS[job.phase] || job.message || "Working..."}
+              </p>
+              {/* The import's latest line, e.g. "Running beets on 12 file(s)...". */}
+              {job.phase === "importing" && job.message && job.message !== PHASE_LABELS.importing && (
+                <p className="max-w-md break-words text-center text-xs text-[var(--color-muted)]">
+                  {job.message}
+                </p>
+              )}
+            </>
           )}
         </div>
 

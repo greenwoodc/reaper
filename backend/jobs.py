@@ -44,6 +44,9 @@ class Job:
     rate_limit_until: Optional[float] = None
     # Set by POST /api/jobs/<id>/cancel. Scan jobs check it between tracks;
     # download jobs also have their subprocess (proc) signalled directly.
+    # True while move_to_library.sh waits for the shared beets import lock
+    # (another import, e.g. the Nicotine watcher, holds it).
+    waiting_for_import_lock: bool = False
     cancel_requested: bool = False
     proc: Any = field(default=None, repr=False)
 
@@ -82,6 +85,7 @@ class Job:
             "error": self.error,
             "tracks": sorted(self.tracks.values(), key=lambda t: t["seq"]),
             "rate_limit_seconds": rate_limit_seconds,
+            "waiting_for_import_lock": self.waiting_for_import_lock,
         }
 
 
