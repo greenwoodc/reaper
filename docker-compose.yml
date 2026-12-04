@@ -35,6 +35,13 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     # No env_file: the scripts and core/settings.py read .env from the
     # checkout on every run, so Settings changes apply without a restart.
+    # BEETSDIR alone is set here, so that any `beet` run in this container
+    # (e.g. `docker compose exec reaper-backend beet ...`) uses the shared
+    # library instead of creating a throwaway one under $HOME. That also
+    # means a manual `beet import` in here writes to the real library.
+    # move_to_library.sh still re-exports it from .env on every import.
+    environment:
+      BEETSDIR: ${REAPER_BEETSDIR:-/opt/beets}
     ports:
       - "5001:5001"
     restart: unless-stopped
