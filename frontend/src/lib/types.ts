@@ -33,6 +33,8 @@ export interface Job {
    * fresh by the backend on every poll — never a raw timestamp, so there's
    * no cross-machine clock comparison. Null when not currently rate-limited. */
   rate_limit_seconds: number | null;
+  /** The import is waiting for the shared beets import lock (another import holds it). */
+  waiting_for_import_lock?: boolean;
 }
 
 export interface ScanResult {
