@@ -12,11 +12,14 @@ from core.beets_import import find_library_duplicates, read_tags, track_key
 
 
 def make_library(path: Path, items: list[tuple]) -> Path:
-    """A beets library.db with just the columns the check reads. Item paths
-    are bytes, relative to the music directory (as beets 2.x stores them)."""
+    """A beets library.db with just the columns the check reads. Items are
+    (path, artist, title, album_id[, albumartist]); paths are bytes, relative
+    to the music directory (as beets 2.x stores them)."""
     db = sqlite3.connect(path)
-    db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, path BLOB, artist TEXT, title TEXT, album_id INTEGER)")
-    db.executemany("INSERT INTO items (path, artist, title, album_id) VALUES (?, ?, ?, ?)", items)
+    db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, path BLOB, artist TEXT, title TEXT, "
+               "album_id INTEGER, albumartist TEXT)")
+    db.executemany("INSERT INTO items (path, artist, title, album_id, albumartist) VALUES (?, ?, ?, ?, ?)",
+                   [tuple(i) + (None,) * (5 - len(i)) for i in items])
     db.commit()
     db.close()
     return path
@@ -125,3 +128,46 @@ def test_read_tags_reads_artist_and_title(tmp_path):
     junk = tmp_path / "junk.mp3"
     junk.write_bytes(b"not audio")
     assert read_tags(junk) is None
+
+
+def test_matches_on_the_album_artist_when_the_track_artist_differs(tmp_path):
+    # Seen on ubuntwo: The Police/Greatest Hits has this track tagged artist
+    # "Sting", album artist "The Police"; the download was filed again.
+    music = tmp_path / "music"
+    existing = touch(music / "The Police/Greatest Hits/09 Every Little Thing She Does Is Magic.mp3")
+    lib = make_library(tmp_path / "library.db", [
+        (b"The Police/Greatest Hits/09 Every Little Thing She Does Is Magic.mp3",
+         "Sting", "Every Little Thing She Does Is Magic", 2048, "The Police"),
+    ])
+    download = touch(tmp_path / "dl/The Police - Every Little Thing She Does Is Magic.flac")
+
+    dups = find_library_duplicates(tmp_path / "dl", lib, music,
+                                   read_tags=lambda p: ("The Police", "Every Little Thing She Does Is Magic"))
+
+    assert dups == [(download, existing)]
+
+
+@pytest.mark.parametrize("albumartist", ["Various Artists", "various artists", "Various", "VA"])
+def test_compilation_album_artist_never_matches(tmp_path, albumartist):
+    # A badly tagged download ("Various Artists" as its artist) must not be
+    # matched, and deleted, against an unrelated track on a compilation.
+    music = tmp_path / "music"
+    touch(music / "Compilations/Annual 2004/02-08 Shout.mp3")
+    lib = make_library(tmp_path / "library.db", [
+        (b"Compilations/Annual 2004/02-08 Shout.mp3", "Ant & Dec", "Shout", 2651, albumartist),
+    ])
+    touch(tmp_path / "dl/Various Artists - Shout.mp3")
+
+    assert find_library_duplicates(tmp_path / "dl", lib, music,
+                                   read_tags=lambda p: (albumartist, "Shout")) == []
+
+
+def test_album_artist_alone_does_not_match_a_different_title(tmp_path):
+    music = tmp_path / "music"
+    touch(music / "The Police/Greatest Hits/01 Roxanne.mp3")
+    lib = make_library(tmp_path / "library.db", [
+        (b"The Police/Greatest Hits/01 Roxanne.mp3", "Sting", "Roxanne", 2048, "The Police"),
+    ])
+    touch(tmp_path / "dl/a.mp3")
+    assert find_library_duplicates(tmp_path / "dl", lib, music,
+                                   read_tags=lambda p: ("The Police", "Message in a Bottle")) == []

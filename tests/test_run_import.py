@@ -32,7 +32,8 @@ def env(tmp_path):
     beetsdir.mkdir()
     library = beetsdir / "library.db"
     db = sqlite3.connect(library)
-    db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, path BLOB, artist TEXT, title TEXT, album_id INTEGER)")
+    db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, path BLOB, artist TEXT, title TEXT, "
+               "album_id INTEGER, albumartist TEXT)")
     db.execute("INSERT INTO items (path, artist, title, album_id) VALUES (?, ?, ?, ?)",
                (b"Jet/Get Born/01 Take It or Leave It.mp3", "Jet", "Take It or Leave It", 1))
     db.commit()
