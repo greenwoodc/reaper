@@ -165,16 +165,42 @@ How it fits together:
 
 #### Moving from the old systemd services
 
-```bash
-sudo systemctl disable --now reaper-backend reaper-frontend
-sudo rm /etc/systemd/system/reaper-backend.service /etc/systemd/system/reaper-frontend.service
-sudo systemctl daemon-reload
-cd /opt/reaper && git pull
-# add REAPER_API_URL (from deploy/.env), DOCKER_GID and REAPER_BEETSDIR to .env
-docker compose config --quiet && docker compose up -d --build
-```
+Before Docker, the backend and frontend ran as two systemd services, `reaper-backend` (port 5001) and `reaper-frontend` (port 3002). They have to go first: while they run, they hold the ports the containers need.
+
+1. Stop both services and stop them starting at boot:
+
+   ```bash
+   sudo systemctl disable --now reaper-backend reaper-frontend
+   ```
+
+2. Delete their unit files and reload systemd so it forgets them:
+
+   ```bash
+   sudo rm /etc/systemd/system/reaper-backend.service /etc/systemd/system/reaper-frontend.service
+   sudo systemctl daemon-reload
+   ```
+
+3. Check they're gone and the ports are free:
+
+   ```bash
+   systemctl list-unit-files 'reaper-*'     # expect "0 unit files listed"
+   sudo ss -ltnp | grep -E ':(5001|3002) '  # expect no output
+   ```
+
+   If something is still listening on 5001 or 3002, the last column names the process. Kill only that PID: an old manually started `backend/app.py`, or an orphaned `next-server` (which the old install script used to clean up). Don't `pkill -f next-server`: other Next.js apps on the server (Homepage, for one) run a `next-server` process too.
+
+4. Pull the new code, add the new settings to `.env` and start the containers:
+
+   ```bash
+   cd /opt/reaper && git pull
+   # add REAPER_API_URL (copy it from deploy/.env), DOCKER_GID and REAPER_BEETSDIR to .env
+   docker compose config --quiet && docker compose up -d --build
+   docker compose ps                        # reaper-backend and reaper-frontend: running
+   ```
 
 The old `venv/`, `deploy/.env`, `frontend/.env.production` and the nvm Node install are no longer used and can be deleted once the containers work.
+
+To roll back: run `docker compose down` while still on this version (it frees the ports, and the old compose file doesn't know these containers), check out the commit before this change, then reinstall the units with `bash deploy/install_backend_service.sh` and `bash deploy/install_frontend_service.sh` from that checkout.
 
 #### Local development
 
