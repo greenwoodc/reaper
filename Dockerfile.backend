@@ -33,4 +33,6 @@ ENV HOME=/tmp \
     PYTHONUNBUFFERED=1
 
 EXPOSE 5001
-CMD ["python3", "backend/app.py"]
+# gunicorn, not Werkzeug's development server: see backend/gunicorn.conf.py
+# for why it's one worker process with threads.
+CMD ["gunicorn", "-c", "backend/gunicorn.conf.py", "backend.app:app"]

@@ -161,6 +161,7 @@ How it fits together:
 - **The backend starts sockseek through the host's Docker daemon** (the socket is mounted in). That gives the backend container root-equivalent access to the host, which is acceptable only because Reaper is a no-auth tool on a trusted LAN/Tailscale network. Don't expose port 5001 beyond that.
 - **Host paths are mounted at the same path inside the backend** (the checkout, `REAPER_MEDIA_ROOT`, `REAPER_BEETSDIR`), because the paths it hands to the Docker daemon, and the music folder named in the shared beets config, are host paths. A `REAPER_INCOMING_DIR` outside the media root needs its own same-path volume, e.g. in a `docker-compose.override.yml`.
 - **Mounts are fixed when the container is created.** After changing the media root, beets dir or PUID/PGID in Settings, run `docker compose up -d` to recreate the backend.
+- The backend is served by gunicorn (`backend/gunicorn.conf.py`) with **one worker process and 8 threads**. It must stay at one worker: running jobs are tracked in that process's memory, so a second worker would answer the frontend's progress polls with "job not found".
 - The frontend listens on **3002**, not 3000: the server already has other containers on 3000 and 3001.
 
 #### Moving from the old systemd services
