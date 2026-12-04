@@ -69,3 +69,10 @@ def test_frontend_bakes_in_the_backend_url_at_build_time():
 def test_backend_image_pins_beets_to_the_watchers_version():
     pins = (REPO / "requirements-beets.txt").read_text().split()
     assert "beets==2.14.1" in pins
+
+
+def test_any_beet_run_in_the_backend_uses_the_shared_library():
+    # Without it, an ad-hoc `beet` in the container creates a throwaway
+    # library under $HOME (/tmp/.config/beets).
+    env = SERVICES["reaper-backend"]["environment"]
+    assert env == {"BEETSDIR": "${REAPER_BEETSDIR:-/opt/beets}"}
