@@ -1,12 +1,17 @@
 """run_import: pre-check, beets, then sort what's left into skipped
 duplicates (removed) and real failures (kept and reported)."""
 
+import fcntl
+import os
 import sqlite3
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from core.beets_import import (
+    ImportLockTimeout,
     ImportSummary,
     SharedBeetsConfig,
     parse_import_log,
@@ -195,3 +200,153 @@ def test_cli_prints_summary_line(monkeypatch, env, capsys):
     monkeypatch.setenv("REAPER_BEETSDIR", str(cfg.beetsdir))
     assert beets_import.main(["--download-dir", str(dl)]) == 0
     assert parse_summary_line(capsys.readouterr().out.splitlines()[-1]) == ImportSummary(0, 0, 0)
+
+
+# ── Shared import lock (/opt/beets/import.lock, shared with the Nicotine watcher) ──
+
+def lock_is_held(path: Path) -> bool:
+    """Whether someone else holds the flock, tested from a separate open file."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o664)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+class HeldLock:
+    """The test (standing in for the watcher) holding the shared lock."""
+
+    def __init__(self, path: Path):
+        self.fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o664)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+
+    def release(self):
+        os.close(self.fd)
+
+
+def test_lock_is_held_from_the_pre_check_until_beets_returns(env):
+    cfg, dl = env
+    lock = cfg.beetsdir / "import.lock"
+    new = touch(dl / "Jet/Shine On/Jet - Shine On.flac")
+    seen = {}
+
+    def read_tags(path):
+        seen["pre_check"] = lock_is_held(lock)
+        return tags_from_name(path)
+
+    fake = FakeBeets(cfg, imports=[new])
+
+    def run_beet(args, env_vars):
+        seen["beet"] = lock_is_held(lock)
+        return fake(args, env_vars)
+
+    run_import(cfg, dl, run_beet=run_beet, read_tags=read_tags, out=lambda s: None)
+
+    assert seen == {"pre_check": True, "beet": True}
+    assert not lock_is_held(lock)  # released afterwards
+
+
+def test_missing_lock_file_is_created(env):
+    cfg, dl = env
+    lock = cfg.beetsdir / "import.lock"
+    assert not lock.exists()
+    touch(dl / "Jet/Shine On/Jet - Shine On.flac")
+    run_import(cfg, dl, run_beet=FakeBeets(cfg), read_tags=tags_from_name, out=lambda s: None)
+    assert lock.is_file()
+
+
+def test_lock_is_released_when_beets_raises(env):
+    cfg, dl = env
+    touch(dl / "A/A - One.flac")
+
+    def boom(args, env_vars):
+        raise OSError("beet not found")
+
+    with pytest.raises(OSError):
+        run_import(cfg, dl, run_beet=boom, read_tags=tags_from_name, out=lambda s: None)
+    assert not lock_is_held(cfg.beetsdir / "import.lock")
+
+
+def test_lock_timeout_imports_nothing_and_keeps_every_download(env):
+    cfg, dl = env
+    lock = cfg.beetsdir / "import.lock"
+    dup = touch(dl / "Jet/Get Born/Jet - Take It Or Leave It.flac")  # would be removed by the pre-check
+    new = touch(dl / "A/A - One.flac")
+    beets = FakeBeets(cfg, imports=[new])
+    held = HeldLock(lock)
+    out = []
+    try:
+        with pytest.raises(ImportLockTimeout) as e:
+            run_import(cfg, dl, run_beet=beets, read_tags=tags_from_name, out=out.append,
+                       lock_timeout=0.3, lock_poll=0.05)
+    finally:
+        held.release()
+
+    assert beets.calls == []
+    assert dup.exists() and new.exists()
+    assert isinstance(e.value, RuntimeError)  # the CLI reports it like any import failure
+    assert "another import holds" in str(e.value) and str(lock) in str(e.value)
+    assert str(dl) in str(e.value)  # says where the downloads were left
+    assert any("Waiting" in line and str(lock) in line for line in out)
+
+
+def test_import_goes_ahead_once_the_lock_is_released(env):
+    cfg, dl = env
+    lock = cfg.beetsdir / "import.lock"
+    new = touch(dl / "A/A - One.flac")
+    beets = FakeBeets(cfg, imports=[new])
+    held = HeldLock(lock)
+    threading.Timer(0.3, held.release).start()
+
+    started = time.monotonic()
+    summary = run_import(cfg, dl, run_beet=beets, read_tags=tags_from_name, out=lambda s: None,
+                         lock_timeout=10, lock_poll=0.05)
+
+    assert time.monotonic() - started >= 0.25
+    assert summary == ImportSummary(imported=1, duplicates=0, not_imported=0)
+
+
+def test_nothing_to_import_does_not_wait_for_the_lock(env):
+    cfg, dl = env
+    held = HeldLock(cfg.beetsdir / "import.lock")
+    try:
+        assert run_import(cfg, dl, run_beet=FakeBeets(cfg), read_tags=tags_from_name, out=lambda s: None,
+                          lock_timeout=0.1, lock_poll=0.05) == ImportSummary(0, 0, 0)
+    finally:
+        held.release()
+
+
+def test_cli_reports_a_lock_timeout(monkeypatch, env, capsys):
+    from core import beets_import
+    cfg, dl = env
+    (cfg.beetsdir / "config.yaml").write_text(
+        f"directory: {cfg.directory}\nimport:\n  move: yes\n  write: yes\n  duplicate_action: skip\n")
+    touch(dl / "A/A - One.flac")
+    monkeypatch.setenv("REAPER_BEETSDIR", str(cfg.beetsdir))
+    monkeypatch.setenv("REAPER_IMPORT_LOCK_TIMEOUT", "0.2")
+    held = HeldLock(cfg.beetsdir / "import.lock")
+    try:
+        assert beets_import.main(["--download-dir", str(dl)]) == 1
+    finally:
+        held.release()
+    err = capsys.readouterr().err
+    assert err.startswith("❌") and "another import holds" in err
+
+
+# ── quiet_fallback: asis (the shared config since 4 Dec) ──
+
+def test_quiet_fallback_asis_counts_unmatched_files_as_imported(env):
+    # Under asis, beets imports a file with no confident match as-is (logged
+    # "asis") instead of skipping it, so nothing is left behind.
+    cfg, dl = env
+    unmatched = touch(dl / "C/C - Three.flac")
+    beets = FakeBeets(cfg, imports=[unmatched], log_lines={"asis": [unmatched]})
+    out = []
+
+    summary = run_import(cfg, dl, run_beet=beets, read_tags=tags_from_name, out=out.append)
+
+    assert summary == ImportSummary(imported=1, duplicates=0, not_imported=0)
+    assert not any("Not imported" in line for line in out)

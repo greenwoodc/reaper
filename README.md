@@ -120,9 +120,25 @@ Recommended (what Reaper's own files are filed as): `paths: singleton: Non-Album
 How an import treats duplicates:
 - Before beets runs, Reaper compares each download's artist and title tags against **every** item in the library, album tracks included, and removes matches from the download folder. This is needed because beets' duplicate check for a singleton import only looks at other singletons, so a track already on an album would otherwise be filed again. The comparison ignores case, punctuation, spacing and accents, but `Song (Live)` or `Song - 2011 Remaster` still counts as a different track from `Song`.
 - beets then imports the rest as singletons. Anything it skips as a duplicate is removed too. (beets 2.14 logs those as `duplicate-keep` even though it skipped them.)
-- Anything beets couldn't confidently match stays in `<incoming>/reaper` and is listed in the job log. The download step shows imported / duplicate / not-imported counts.
+- What happens to a file beets can't confidently match depends on the shared config's `quiet_fallback`. With `asis` (ubuntwo's setting since 4 Dec 2026), it's imported with its own tags under `Non-Album/$artist/$title`. With `skip`, it stays in `<incoming>/reaper`. Anything left behind, for that reason or because beets failed, is listed in the job log. The download step shows imported / duplicate / not-imported counts.
 
 The library is read with a read-only SQLite connection, and beets runs with `--noresume --noincremental`, so Reaper doesn't touch the shared library's resume state.
+
+#### The shared import lock
+
+The library has other writers: on ubuntwo, the Nicotine import watcher. So Reaper holds the **shared import lock** from just before its duplicate check until `beet import` finishes. The lock is an exclusive `flock` on `<BEETSDIR>/import.lock` (`/opt/beets/import.lock`). The duplicate check deletes downloads based on what the library holds, so the library mustn't change in between.
+
+- If another import holds the lock, Reaper waits for up to **30 minutes**, and the download step says it's waiting. If the lock still isn't free, it gives up without importing or deleting anything, and the downloads stay in `<incoming>/reaper`. The job fails with "another import holds /opt/beets/import.lock". Re-run the download step later to import them.
+- The lock file is created if it's missing.
+- Downloading doesn't take the lock; only the import does.
+- The file name, the use of `flock` and the 30-minute wait are agreed with the watcher's side (the ubuntwo repo). Change them only together with it.
+
+#### Running beets by hand
+
+Inside the backend container, `beet` already uses the shared library (`BEETSDIR` is set). Two things to know:
+
+- **Take the lock for imports:** `docker compose exec reaper-backend flock /opt/beets/import.lock beet import ...`. On the host, the same: `BEETSDIR=/opt/beets flock /opt/beets/import.lock beet import ...`.
+- **`move: yes` applies to every command, not just imports.** `beet modify`, `beet update` and `beet mbsync` move files to match their new tags. Pass `-M` (`--nomove`) if you only want the tags or the database changed.
 
 The backend image ships beets itself, pinned in `requirements-beets.txt` to the same version as the shared library's other users (on ubuntwo, the Nicotine import watcher): two beets versions writing one `library.db` would fight over schema migrations. Bump both together.
 
@@ -264,7 +280,10 @@ sudo chown -R $(id -u):$(id -g) <your incoming dir>/reaper/
 Set `REAPER_BEETSDIR` in Settings or `.env`, and make sure the shared `config.yaml` has `import: move: yes`, `write: yes` and `duplicate_action: skip` (see Setup step 6). The error names the setting that's wrong.
 
 **Files left in `<incoming>/reaper` after an import**
-The job log lists each one. "No confident MusicBrainz match" means beets (quiet mode) wasn't sure what release the file belongs to; import it by hand with `BEETSDIR=<shared dir> beet import <file>` to choose a match. Duplicates are never left behind: they're removed and counted as "already in your library".
+The job log lists each one. "No confident MusicBrainz match" only appears when the shared config has `quiet_fallback: skip`; it means beets (quiet mode) wasn't sure what release the file belongs to. Import it by hand to choose a match, taking the lock: `docker compose exec reaper-backend flock /opt/beets/import.lock beet import <file>`. "Not imported by beets" means beets didn't import the file for another reason; its output in the job log says why. Duplicates are never left behind: they're removed and counted as "already in your library".
+
+**Import failed: "another import holds /opt/beets/import.lock"**
+Another import (usually the Nicotine watcher) held the shared import lock for 30 minutes. Nothing was imported or deleted, and the downloads are still in `<incoming>/reaper`. Check what's importing (`sudo fuser -v /opt/beets/import.lock` on the host), then re-run the download step to import them.
 
 **Tracks downloaded but not appearing in Navidrome after Finalize**
 Check that Navidrome's music folder path covers your media root's `Music/` subfolder. The Finalize step triggers a rescan automatically — if tracks still don't appear, trigger a manual scan in Navidrome → Settings → Library → Scan now.

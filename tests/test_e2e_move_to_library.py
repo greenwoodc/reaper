@@ -8,6 +8,7 @@ Everything runs with HOME set to a temp folder, so a misbehaving script can't
 reach the real ~/.config/beets or ~/Music.
 """
 
+import fcntl
 import os
 import shutil
 import subprocess
@@ -59,7 +60,7 @@ import:
     write: yes
     move: yes
     quiet: yes
-    quiet_fallback: skip
+    quiet_fallback: asis   # as the live /opt/beets config, since 4 Dec
     duplicate_action: skip
     log: {beetsdir}/import.log
 """)
@@ -82,9 +83,9 @@ import:
     return {"reaper": reaper, "media": media, "music": music, "beetsdir": beetsdir, "env": env, "home": home}
 
 
-def run_script(site):
+def run_script(site, **extra_env):
     return subprocess.run(["bash", str(site["reaper"] / "move_to_library.sh")], cwd=site["reaper"],
-                          env=site["env"], capture_output=True, text=True, timeout=300)
+                          env={**site["env"], **extra_env}, capture_output=True, text=True, timeout=300)
 
 
 def test_track_already_in_an_album_produces_no_new_file(site):
@@ -158,3 +159,22 @@ def test_new_track_is_imported_by_beets_into_the_shared_library(site):
     assert "Non-Album/Jet/Shine On.mp3" in music_files(site["music"])
     assert "IMPORT SUMMARY: imported=1 duplicates=0 not_imported=0" in r.stdout
     assert (site["media"] / "incoming/reaper").is_dir()  # Reaper's folder itself is kept
+    assert (site["beetsdir"] / "import.lock").is_file()  # shared lock created on demand
+
+
+def test_waits_for_the_shared_import_lock_and_gives_up_without_importing(site):
+    # Standing in for the Nicotine watcher mid-import: it holds the same flock.
+    download = make_track(site["media"] / "incoming/reaper/Jet - Take It Or Leave It.mp3",
+                          "Jet", "Get Born", "Take It Or Leave It", 1, 445)
+    before = music_files(site["music"])
+    fd = os.open(site["beetsdir"] / "import.lock", os.O_RDWR | os.O_CREAT, 0o664)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        r = run_script(site, REAPER_IMPORT_LOCK_TIMEOUT="1")
+    finally:
+        os.close(fd)
+
+    assert r.returncode != 0
+    assert "another import holds" in r.stderr and "import.lock" in r.stderr
+    assert download.exists()  # not even the duplicate pre-check ran
+    assert music_files(site["music"]) == before
