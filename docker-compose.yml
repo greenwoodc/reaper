@@ -2,6 +2,11 @@
 # (sockseek) downloader. Start/refresh the app with:
 #
 #   docker compose up -d --build
+#   docker compose restart reaper-backend
+#
+# The restart is needed because backend code is bind-mounted, not in the
+# image: a code-only change doesn't make `up` recreate the backend. See the
+# README, "Deploying a new version".
 #
 # Values come from .env (gitignored), which the webapp's Settings page also
 # edits. Mounts are interpolated when a container is created, so after

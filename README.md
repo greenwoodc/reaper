@@ -173,12 +173,44 @@ Add these to `.env` first (alongside the settings above):
 | `REAPER_HOST_DIR` | Where this checkout lives on the host, default `/opt/reaper`. | `/opt/reaper` |
 
 How it fits together:
-- **Code is bind-mounted, not baked in.** The backend image only holds Python, beets and the Docker CLI; the checkout is mounted, along with the state the app writes (`.env`, `config.yml`, `config/sldl.conf`, `playlists/`). To deploy new code: `git pull && docker compose up -d --build`. The rebuild is a no-op unless a dependency or the frontend changed.
+- **Backend code is bind-mounted, not baked in.** The backend image only holds Python, beets and the Docker CLI; the checkout is mounted, along with the state the app writes (`.env`, `config.yml`, `config/sldl.conf`, `playlists/`). So a code change doesn't change the image, and Docker won't restart the backend for it. See [Deploying a new version](#deploying-a-new-version).
 - **The backend starts sockseek through the host's Docker daemon** (the socket is mounted in). That gives the backend container root-equivalent access to the host, which is acceptable only because Reaper is a no-auth tool on a trusted LAN/Tailscale network. Don't expose port 5001 beyond that.
 - **Host paths are mounted at the same path inside the backend** (the checkout, `REAPER_MEDIA_ROOT`, `REAPER_BEETSDIR`), because the paths it hands to the Docker daemon, and the music folder named in the shared beets config, are host paths. A `REAPER_INCOMING_DIR` outside the media root needs its own same-path volume, e.g. in a `docker-compose.override.yml`.
 - **Mounts are fixed when the container is created.** After changing the media root, beets dir or PUID/PGID in Settings, run `docker compose up -d` to recreate the backend.
 - The backend is served by gunicorn (`backend/gunicorn.conf.py`) with **one worker process and 8 threads**. It must stay at one worker: running jobs are tracked in that process's memory, so a second worker would answer the frontend's progress polls with "job not found".
 - The frontend listens on **3002**, not 3000: the server already has other containers on 3000 and 3001.
+
+#### Deploying a new version
+
+Run these three commands every time, in this order:
+
+```bash
+cd /opt/reaper
+git pull
+docker compose up -d --build            # rebuilds images whose inputs changed, recreates those containers
+docker compose restart reaper-backend   # loads new backend code
+```
+
+Wait until no download or import is running (check the Reaper page). Restarting or recreating the backend kills a running job: jobs live in the backend process's memory, and a job killed mid-import can leave files half-moved.
+
+Why both commands are needed:
+- `docker compose up -d --build` recreates a container only when its **image or compose settings** changed. The frontend is built into its image, so frontend changes are picked up here. Backend code isn't in the image (it's mounted), so a pull that only changes `backend/` or `core/` leaves the old code running.
+- `docker compose restart reaper-backend` makes gunicorn reload the code from the checkout. It's harmless when `up` has just recreated the backend anyway.
+
+What each kind of change needs, if you want to do less:
+
+| Changed | Needs |
+|---|---|
+| `backend/`, or `core/` (the backend runs scan, rescan and playlist code in-process) | `docker compose restart reaper-backend` |
+| `download_missing.sh`, `move_to_library.sh` only | nothing: each download or import runs them fresh |
+| `frontend/` | `docker compose up -d --build` |
+| `requirements-beets.txt`, `backend/requirements.txt`, `Dockerfile.backend` | `docker compose up -d --build` |
+| `Dockerfile` (sockseek) | nothing: the next download rebuilds `sldl` |
+| `docker-compose.yml`, or a mount setting in `.env` (`REAPER_MEDIA_ROOT`, `REAPER_BEETSDIR`, `PUID`, `PGID`, `DOCKER_GID`) | `docker compose up -d` |
+| `REAPER_API_URL` in `.env` | `docker compose up -d --build` |
+| other Settings-page values (`config.yml`, `sldl.conf`, `REAPER_INCOMING_DIR`) | nothing: read on every run |
+
+Check afterwards: `docker compose ps` (both running), and `docker compose logs --tail 5 reaper-backend` should show gunicorn starting just now.
 
 #### Moving from the old systemd services
 
