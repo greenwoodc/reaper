@@ -1,0 +1,6 @@
+# Build context for Dockerfile (sldl clones sockseek itself) and
+# Dockerfile.backend (copies only its requirements files). Everything else,
+# including .env and credentials, stays out of the build.
+*
+!requirements-beets.txt
+!backend/requirements.txt
