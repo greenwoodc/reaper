@@ -197,9 +197,18 @@ export default function DownloadStep({ slug, onDone }: DownloadStepProps) {
           size={120}
           label="Download progress"
         />
-        <p role="status" className="max-w-sm break-words text-center text-sm text-[var(--color-muted)]">
-          {PHASE_LABELS[job.phase] || job.message || "Working..."}
-        </p>
+        <div role="status" className="flex flex-col items-center gap-1">
+          <p className="max-w-sm break-words text-center text-sm text-[var(--color-muted)]">
+            {PHASE_LABELS[job.phase] || job.message || "Working..."}
+          </p>
+          {/* The import's latest line, e.g. "Waiting for the shared import lock
+              ..." while another beets import (the Nicotine watcher) holds it. */}
+          {job.phase === "importing" && job.message && job.message !== PHASE_LABELS.importing && (
+            <p className="max-w-md break-words text-center text-xs text-[var(--color-muted)]">
+              {job.message}
+            </p>
+          )}
+        </div>
 
         {job.rate_limit_seconds != null && (
           <RateLimitCountdown secondsRemaining={job.rate_limit_seconds} />

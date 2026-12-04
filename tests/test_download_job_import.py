@@ -70,8 +70,9 @@ def test_summary_found_after_a_long_download_log(playlist, monkeypatch):
 
 def test_import_lock_wait_and_timeout_reach_the_ui(playlist, monkeypatch, tmp_path):
     """move_to_library.sh's real output on a lock timeout, through the real
-    output streaming: the wait shows as the job message while it lasts, and
-    the timeout becomes the job's error."""
+    output streaming: the wait becomes job.message while it lasts (which
+    DownloadStep shows under the "Importing..." headline: the phase label
+    alone always wins), and the timeout becomes the job's error."""
     script = tmp_path / "fake_import.sh"
     script.write_text(
         "#!/usr/bin/env bash\n"
