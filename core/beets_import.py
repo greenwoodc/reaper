@@ -21,16 +21,25 @@ beets alone can't catch the most common case:
   the log label is unreliable. With skip enforced by validate_shared_config,
   any "duplicate-*" line whose file is still in the download folder is a
   skipped duplicate.
+
+The shared library has other writers (on ubuntwo, the Nicotine import
+watcher), so the pre-check and the import run under the shared import lock:
+an exclusive flock(2) on <BEETSDIR>/import.lock, the contract agreed with
+the ubuntwo side. The pre-check deletes downloads based on what the library
+holds, so the library mustn't change between the check and the import.
 """
 
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import sqlite3
 import subprocess
 import tempfile
+import time
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +48,10 @@ import yaml
 
 class BeetsConfigError(RuntimeError):
     """The shared beets library isn't set up the way Reaper's import needs."""
+
+
+class ImportLockTimeout(RuntimeError):
+    """Another import held the shared import lock for too long."""
 
 
 @dataclass(frozen=True)
@@ -230,21 +243,77 @@ def _prune_empty_dirs(root: Path) -> None:
             os.rmdir(dirpath)
 
 
+# ── Shared import lock ──────────────────────────────────────────────────────
+
+# The contract with the ubuntwo side (the Nicotine watcher takes the same
+# lock before every `beet import`): an exclusive flock(2) on
+# <BEETSDIR>/import.lock, waited for for up to 30 minutes. flock, not
+# fcntl.lockf: POSIX record locks don't interact with flock on Linux. It
+# works across the container's bind mount because both sides share the
+# host kernel.
+LOCK_FILENAME = "import.lock"
+LOCK_TIMEOUT = 30 * 60
+LOCK_POLL = 5
+
+
+@contextmanager
+def shared_import_lock(path: Path, timeout: float = LOCK_TIMEOUT, poll: float = LOCK_POLL, out=print):
+    """Hold the shared beets import lock for the duration of the block.
+    Creates the lock file if it's missing; raises ImportLockTimeout if it
+    can't be had within `timeout` seconds. Released when the block exits,
+    however it exits."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o664)
+    try:
+        deadline = time.monotonic() + timeout
+        waiting = False
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ImportLockTimeout(
+                        f"another import holds {path}; gave up after {timeout / 60:g} min"
+                    ) from None
+                if not waiting:
+                    out(f"Waiting for the shared import lock {path} (another beets import is running)...")
+                    waiting = True
+                time.sleep(poll)
+        yield
+    finally:
+        os.close(fd)  # closing the file releases the flock
+
+
 def _run_beet(args: list[str], env: dict) -> int:
     return subprocess.run(args, env=env).returncode
 
 
 def run_import(cfg: SharedBeetsConfig, download_dir: Path, run_beet=_run_beet,
-               read_tags=read_tags, out=None) -> ImportSummary:
+               read_tags=read_tags, out=None, lock_timeout: float = LOCK_TIMEOUT,
+               lock_poll: float = LOCK_POLL) -> ImportSummary:
     """Import Reaper's download folder into the shared library. A track
     already in the library never produces a second file: it's removed from
-    the download folder and reported as a duplicate. Anything beets couldn't
-    confidently match is left in place and reported."""
+    the download folder and reported as a duplicate. Anything beets didn't
+    import (an error, or a file with no confident match under
+    `quiet_fallback: skip`) is left in place and reported.
+
+    The pre-check and `beet import` run under the shared import lock. If
+    another import holds it for longer than `lock_timeout`, nothing is
+    imported or removed, and ImportLockTimeout is raised."""
     out = out or (lambda s: print(s, flush=True))
     if not download_dir.is_dir() or not audio_files(download_dir):
         out(f"Nothing to import in {download_dir}.")
         return ImportSummary(0, 0, 0)
 
+    lock_path = cfg.beetsdir / LOCK_FILENAME
+    try:
+        with shared_import_lock(lock_path, lock_timeout, lock_poll, out):
+            return _import_locked(cfg, download_dir, run_beet, read_tags, out)
+    except ImportLockTimeout as e:
+        raise ImportLockTimeout(f"{e}. Nothing was imported; the downloads are still in {download_dir}.") from None
+
+
+def _import_locked(cfg, download_dir, run_beet, read_tags, out) -> ImportSummary:
     duplicates = 0
     for path, existing in find_library_duplicates(download_dir, cfg.library, cfg.directory, read_tags):
         out(f"Duplicate (already in library: {existing}): {path.relative_to(download_dir)}")
@@ -314,7 +383,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         cfg = validate_shared_config(os.environ.get("REAPER_BEETSDIR"))
-        summary = run_import(cfg, args.download_dir)
+        # REAPER_IMPORT_LOCK_TIMEOUT (seconds) is for tests; the contract with
+        # the watcher is 30 minutes.
+        timeout = float(os.environ.get("REAPER_IMPORT_LOCK_TIMEOUT") or LOCK_TIMEOUT)
+        summary = run_import(cfg, args.download_dir, lock_timeout=timeout,
+                             lock_poll=min(LOCK_POLL, max(timeout / 10, 0.01)))
     except (BeetsConfigError, RuntimeError) as e:
         print(f"❌ {e}", file=sys.stderr, flush=True)
         return 1

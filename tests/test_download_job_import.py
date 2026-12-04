@@ -66,3 +66,40 @@ def test_summary_found_after_a_long_download_log(playlist, monkeypatch):
     job = Job(id="j", kind="download", playlist_slug="mix")
     routes._download_job(job, "mix", "Mix", assume_yes=False)
     assert job.result["imported"] == 1
+
+
+def test_import_lock_wait_and_timeout_reach_the_ui(playlist, monkeypatch, tmp_path):
+    """move_to_library.sh's real output on a lock timeout, through the real
+    output streaming: the wait shows as the job message while it lasts, and
+    the timeout becomes the job's error."""
+    script = tmp_path / "fake_import.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo 'Waiting for the shared import lock /opt/beets/import.lock (another beets import is running)...'\n"
+        "echo '❌ another import holds /opt/beets/import.lock; gave up after 30 min. Nothing was imported; "
+        "the downloads are still in /mnt/media/incoming/reaper.' >&2\n"
+        "exit 1\n")
+    script.chmod(0o755)
+    real_stream = routes._stream_subprocess
+    messages = []
+
+    def stream(job, args, cwd, extra_env=None, total_tracks=None):
+        if args[0] == "./move_to_library.sh":
+            orig_append = job.append_log
+
+            def append_log(line):
+                orig_append(line)
+                messages.append(job.message)
+            job.append_log = append_log
+            return real_stream(job, [str(script)], cwd=str(tmp_path), extra_env=extra_env)
+        return 0, ""
+
+    monkeypatch.setattr(routes, "_stream_subprocess", stream)
+    job = Job(id="j", kind="download", playlist_slug="mix")
+
+    with pytest.raises(RuntimeError) as e:
+        routes._download_job(job, "mix", "Mix", assume_yes=False)
+
+    assert str(e.value).startswith("Import failed: another import holds /opt/beets/import.lock")
+    assert "downloads are still in" in str(e.value)
+    assert any(m and m.startswith("Waiting for the shared import lock") for m in messages + [job.message])
