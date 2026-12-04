@@ -155,24 +155,37 @@ def _library_index(library: Path, music_dir: Path) -> dict[tuple[str, str], list
     # the Nicotine watcher may be importing into at the same time.
     db = sqlite3.connect(f"{library.as_uri()}?mode=ro", uri=True)
     try:
-        rows = db.execute("SELECT artist, title, path FROM items").fetchall()
+        rows = db.execute("SELECT artist, albumartist, title, path FROM items").fetchall()
     finally:
         db.close()
     index = {}
-    for artist, title, raw_path in rows:
+    for artist, albumartist, title, raw_path in rows:
         if isinstance(raw_path, bytes):
             raw_path = os.fsdecode(raw_path)
         path = Path(raw_path or "")
-        index.setdefault((track_key(artist), track_key(title)), []).append(
-            path if path.is_absolute() else music_dir / path)
+        path = path if path.is_absolute() else music_dir / path
+        # Indexed under the album artist too: an album track's own artist tag
+        # is often a member, a feature or a variant ("Sting" on The Police's
+        # Greatest Hits), while the download carries the album artist's name.
+        # Compilation album artists are left out, so a download badly tagged
+        # "Various Artists" can't match an unrelated compilation track.
+        artists = {track_key(artist)}
+        if albumartist and track_key(albumartist) not in _COMPILATION_ARTISTS:
+            artists.add(track_key(albumartist))
+        for a in artists:
+            index.setdefault((a, track_key(title)), []).append(path)
     return index
+
+
+_COMPILATION_ARTISTS = {track_key(s) for s in ("Various Artists", "Various", "VA", "Verschiedene Interpreten")}
 
 
 def find_library_duplicates(download_dir: Path, library: Path, music_dir: Path,
                             read_tags=read_tags) -> list[tuple[Path, Path]]:
     """(download, existing library file) for every download whose artist and
     title are already in the library: album tracks included, which beets'
-    own singleton duplicate check never looks at."""
+    own singleton duplicate check never looks at. The artist may match the
+    library track's artist or its album artist."""
     index = _library_index(library, music_dir)
     dups = []
     for path in audio_files(download_dir):
