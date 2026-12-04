@@ -22,7 +22,18 @@ const PHASE_LABELS: Record<string, string> = {
   uid_gid_check: "Waiting for confirmation...",
 };
 
-function LogPanel({ log, logEndRef }: { log: string[]; logEndRef: React.RefObject<HTMLDivElement | null> }) {
+function LogPanel({ log }: { log: string[] }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  // Follow new lines only while the reader is at the bottom of the log, and
+  // only by scrolling the log box itself: scrollIntoView also scrolled the
+  // page, yanking it back every second (the log re-polls every second).
+  const stickToBottom = useRef(true);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    if (box && stickToBottom.current) box.scrollTop = box.scrollHeight;
+  }, [log.length]);
+
   if (log.length === 0) {
     return (
       <p className="text-xs text-[var(--color-muted)]">
@@ -32,13 +43,19 @@ function LogPanel({ log, logEndRef }: { log: string[]; logEndRef: React.RefObjec
     );
   }
   return (
-    <div className="max-h-64 overflow-y-auto font-mono text-xs leading-relaxed text-[var(--color-muted)]">
+    <div
+      ref={boxRef}
+      onScroll={(e) => {
+        const box = e.currentTarget;
+        stickToBottom.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+      }}
+      className="max-h-64 overflow-y-auto font-mono text-xs leading-relaxed text-[var(--color-muted)]"
+    >
       {log.map((line, i) => (
         <div key={i} className="whitespace-pre-wrap">
           {line}
         </div>
       ))}
-      <div ref={logEndRef} />
     </div>
   );
 }
@@ -51,15 +68,10 @@ export default function DownloadStep({ slug, onDone }: DownloadStepProps) {
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [showLog, setShowLog] = useState(false);
-  const logEndRef = useRef<HTMLDivElement>(null);
 
   const job = useJob(jobId);
   const canShowLog = job?.status === "running" || job?.status === "queued" || job?.status === "error";
   const log = useJobLog(jobId, showLog && canShowLog);
-
-  useEffect(() => {
-    logEndRef.current?.scrollIntoView({ block: "end" });
-  }, [log]);
 
   useEffect(() => {
     getCleanupPreview(slug)
@@ -180,7 +192,7 @@ export default function DownloadStep({ slug, onDone }: DownloadStepProps) {
         </button>
         {showLog && (
           <div className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)]/60 p-3 text-left">
-            <LogPanel log={log} logEndRef={logEndRef} />
+            <LogPanel log={log} />
           </div>
         )}
       </div>
@@ -238,7 +250,7 @@ export default function DownloadStep({ slug, onDone }: DownloadStepProps) {
         </button>
         {showLog && (
           <div className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)]/60 p-3">
-            <LogPanel log={log} logEndRef={logEndRef} />
+            <LogPanel log={log} />
           </div>
         )}
       </div>
