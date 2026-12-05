@@ -13,7 +13,12 @@ fast-search = false
 fast-search-min-up-speed = 100
 min-shares-aggregate = 1
 max-samplerate = 44100
+# desperate = fallback-level 3: when a search finds nothing, retry with just the
+# artist, album or title. Finds more, but also more wrong tracks.
 desperate = true
+# Only accept files whose name contains the track title (stops most wrong
+# downloads; misses files named with a different spelling).
+strict-title = true
 concurrent-searches = 3
 searches-per-time = 4
 searches-renew-time = 120

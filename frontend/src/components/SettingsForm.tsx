@@ -73,6 +73,7 @@ export default function SettingsForm() {
   const [prefFormat, setPrefFormat] = useState("flac");
   const [prefMinBitrate, setPrefMinBitrate] = useState("256");
   const [desperate, setDesperate] = useState(true);
+  const [strictTitle, setStrictTitle] = useState(false);
   const [skipExisting, setSkipExisting] = useState(true);
   const [mediaRoot, setMediaRoot] = useState("");
   const [incomingDir, setIncomingDir] = useState("");
@@ -105,6 +106,7 @@ export default function SettingsForm() {
         setPrefFormat(s.download.pref_format);
         setPrefMinBitrate(s.download.pref_min_bitrate);
         setDesperate(s.download.desperate);
+        setStrictTitle(s.download.strict_title);
         setSkipExisting(s.download.skip_existing);
         setMediaRoot(s.paths.media_root);
         setIncomingDir(s.paths.incoming_dir);
@@ -148,6 +150,7 @@ export default function SettingsForm() {
         pref_format: prefFormat,
         pref_min_bitrate: Number(prefMinBitrate),
         desperate,
+        strict_title: strictTitle,
         skip_existing: skipExisting,
       },
       advanced: {
@@ -318,8 +321,24 @@ export default function SettingsForm() {
           <span>
             Desperate search
             <span className="block text-xs text-[var(--color-muted)]">
-              Searches by title only and filters by artist afterward. Significantly improves hit rate,
-              especially behind CGNAT.
+              When a search finds nothing, retries with just the artist, album or title, and relaxes
+              the length check. Finds more tracks, but also more wrong ones (another song by the
+              artist, another track off the album).
+            </span>
+          </span>
+        </label>
+        <label className={checkboxRowClass}>
+          <input
+            type="checkbox"
+            checked={strictTitle}
+            onChange={(e) => setStrictTitle(e.target.checked)}
+            className="mt-0.5 accent-[var(--color-accent)]"
+          />
+          <span>
+            Require the title in the file name
+            <span className="block text-xs text-[var(--color-muted)]">
+              Only accepts files whose name contains the track title. Stops most wrong downloads;
+              misses files named with a different spelling.
             </span>
           </span>
         </label>
