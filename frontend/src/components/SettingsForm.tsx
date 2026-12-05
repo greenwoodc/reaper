@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useToast } from "@/components/Toast";
 import { getSettings, updateSettings } from "@/lib/api";
 import type { Settings, SettingsUpdate } from "@/lib/types";
 import { btnPrimary, btnText, inputClass } from "@/lib/ui";
@@ -58,7 +60,8 @@ export default function SettingsForm() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const router = useRouter();
+  const toast = useToast();
   const [showAdvanced, setShowAdvanced] = useState(false);
   const hintId = useId();
 
@@ -132,7 +135,6 @@ export default function SettingsForm() {
     e.preventDefault();
     setSaveError(null);
     setSaving(true);
-    setSaved(false);
 
     const update: SettingsUpdate = {
       navidrome: {
@@ -166,14 +168,17 @@ export default function SettingsForm() {
     };
 
     try {
-      const updated = await updateSettings(update);
-      setSettings(updated);
-      setNavPassword("");
-      setSlskPassword("");
-      setSaved(true);
+      await updateSettings(update);
+      toast("Settings saved");
+      // Back to wherever Settings was opened from; straight to the dashboard
+      // if it was opened directly (nothing in this tab's history to go to).
+      if (window.history.length > 1) {
+        router.back();
+      } else {
+        router.push("/");
+      }
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Failed to save settings.");
-    } finally {
       setSaving(false);
     }
   }
@@ -518,7 +523,6 @@ export default function SettingsForm() {
 
       <div role="status" className="empty:hidden">
         {saveError && <p className="text-sm text-[var(--color-error)]">{saveError}</p>}
-        {saved && !saveError && <p className="text-sm text-[var(--color-success)]">Settings saved.</p>}
       </div>
 
       <button type="submit" disabled={saving} className={`${btnPrimary} self-start`}>

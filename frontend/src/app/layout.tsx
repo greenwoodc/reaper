@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Archivo, Metal_Mania } from "next/font/google";
 import SettingsLink from "@/components/SettingsLink";
+import { ToastProvider } from "@/components/Toast";
 import "./globals.css";
 
 // Archivo rather than Next's default Geist: a grotesque with a bit of
@@ -32,8 +33,10 @@ export default function RootLayout({
       className={`${archivo.variable} ${metalMania.variable} antialiased`}
     >
       <body className="flex min-h-dvh flex-col bg-[var(--color-bg)] font-sans">
-        <SettingsLink />
-        <div className="flex min-h-dvh flex-1 flex-col">{children}</div>
+        <ToastProvider>
+          <SettingsLink />
+          <div className="flex min-h-dvh flex-1 flex-col">{children}</div>
+        </ToastProvider>
       </body>
     </html>
   );
