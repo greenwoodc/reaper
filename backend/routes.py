@@ -285,7 +285,7 @@ def _stream_subprocess(job, args, cwd, extra_env=None, total_tracks=None):
     last_line = ""
     last_problem = ""
     for line in proc.stdout:
-        line = line.rstrip("\n")
+        line = _ANSI_RE.sub("", line.rstrip("\n"))
         job.append_log(line)
         if line.strip():
             # core.beets_import prints this while another import holds the
@@ -335,6 +335,10 @@ def _stream_subprocess(job, args, cwd, extra_env=None, total_tracks=None):
     job.waiting_for_import_lock = False
     return proc.returncode, _clean_failure_line(last_problem or last_line)
 
+
+# Terminal colour/cursor escape codes: beets colours its import output, and
+# they showed up as garbage in the raw log panel.
+_ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 
 # core.beets_import's line while it waits for the shared beets import lock.
 _LOCK_WAIT_RE = re.compile(r'^Waiting for the shared import lock ')
