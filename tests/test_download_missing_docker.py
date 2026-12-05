@@ -89,3 +89,35 @@ def test_download_dir_is_created_under_incoming(site):
     r, _ = run_script(site)
     assert r.returncode == 0, r.stdout + r.stderr
     assert (site["media"] / "incoming" / "reaper").is_dir()
+
+
+def test_sockseeks_download_record_is_cleared_before_each_run(site):
+    """sockseek's skip-existing trusts its _index.csv: a track it ever
+    "downloaded" is skipped as "already exists" on every later run, even
+    when that file was the wrong song and got held back or removed (Dec
+    2026: 16 of The Rock 2000's missing tracks were never retried). Reaper's
+    own scan decides what's missing, so each run starts with a fresh record;
+    that also leaves the request check only this run's requests."""
+    index = site["media"] / "incoming" / "reaper" / "active_search" / "_index.csv"
+    index.parent.mkdir(parents=True)
+    index.write_text("filepath,artist,album,title,length,tracktype,state,failurereason\n"
+                     "/data/incoming/Wrong/Wrong - Song.flac,Jet,Shine On,Shine On,-1,0,1,0\n")
+    seen = site["reaper"].parent / "index_seen_by_sldl"
+    # The docker stand-in records whether the old record still exists when sockseek starts.
+    docker = site["env"]["PATH"].split(os.pathsep)[0] + "/docker"
+    Path(docker).write_text(Path(docker).read_text().replace(
+        'exit 0\n', f'if [ "$2" = "run" ]; then [ -e "{index}" ] && echo yes > {seen} || echo no > {seen}; fi\nexit 0\n', 1))
+
+    r, _ = run_script(site)
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert seen.read_text().strip() == "no"
+
+
+def test_other_files_in_the_download_dir_are_left_alone(site):
+    held = site["media"] / "incoming" / "reaper" / "Bad Company" / "Bad Company - Don't Let Me Down.flac"
+    held.parent.mkdir(parents=True)
+    held.write_text("audio")
+    r, _ = run_script(site)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert held.exists()

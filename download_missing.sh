@@ -141,6 +141,15 @@ fi
 CONTAINER_CSV_STAGING="$SCRIPT_DIR/config/active_search.csv"
 cp "$CSV_PATH" "$CONTAINER_CSV_STAGING"
 
+# Start sockseek with a fresh download record. It writes one per CSV name
+# (always active_search here, so every playlist shares it), and skip-existing
+# trusts it: a track it ever "downloaded" is skipped as "already exists" on
+# every later run, even when that file was the wrong song and the request
+# check held it back or it was removed. Reaper's scan already decides what's
+# missing. The fresh record also gives the request check
+# (core/beets_import.read_download_requests) only this run's requests.
+rm -f "$REAPER_DOWNLOAD_DIR/active_search/_index.csv"
+
 echo ""
 echo "► Starting download session for playlist: $PLAYLIST"
 echo "  Target Slug   : $SLUG"
