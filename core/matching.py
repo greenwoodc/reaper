@@ -60,18 +60,58 @@ def _artist_in_credit(primary: str, credit: str) -> bool:
     return re.search(rf'\b{re.escape(primary)}\b', credit) is not None
 
 
-def score_song(song: dict, clean_t: str, cleaned_artists: list, primary_artist: str) -> float:
-    """Unified engine matching Phase 1 calculations precisely."""
+# A title must be at least this similar on its own, whatever the artist
+# score: with an exact artist (0.40 of the total) a title only ~67% similar
+# used to clear the 0.80 threshold ("Mein Land" -> "Ein Lied", "The Bandit"
+# -> "The End"). Measured over the server's 6,227 matches (Dec 2026), once
+# titles are compared fairly (_title_forms) no right match is below it.
+MIN_TITLE_SCORE = 0.75
+
+
+def _alnum(s: str) -> str:
+    return re.sub(r'[\W_]+', '', s)
+
+
+def _title_forms(title: str) -> set[str]:
+    """Normalised ways of writing a title: as is; without a bracketed
+    subtitle ("All These Things I Hate (Revolve Around Me)"); the part
+    before " - " ("9 PM - Till I Come", "... - From 'Batman Forever'");
+    each part of a medley ("Aerials / Arto"); and with no version words
+    stripped at all, for titles whose only difference is brackets
+    ("Come Around Again Vocal Extended" vs "(vocal extended)")."""
+    variants = {title, _strip_parentheticals(title), title.split(" - ")[0]}
+    variants |= {part for v in list(variants) for part in v.split(" / ")}
+    forms = {normalise(v) for v in variants}
+    forms.add(re.sub(r'\s+', ' ', re.sub(r'[^\w\s]', ' ', title.lower())).strip())
+    return {f for f in forms if f}
+
+
+def _title_score(csv_title: str, s_title: str) -> float:
+    """Best similarity between any way of writing the two titles. Titles
+    equal but for spaces/punctuation count as identical ("T.N.T." == "TNT",
+    "3AM" == "3 A.M."); only equality, since fuzzy-matching squashed text
+    overrates near misses ("runaways" vs "runawayhorses")."""
+    best = 0.0
+    for a in _title_forms(csv_title):
+        for b in _title_forms(s_title):
+            if _alnum(a) and _alnum(a) == _alnum(b):
+                return 1.0
+            best = max(best, fuzzy(a, b))
+    return best
+
+
+def score_song(song: dict, clean_t: str, cleaned_artists: list, primary_artist: str,
+               raw_title: str | None = None) -> float:
+    """Unified engine matching Phase 1 calculations precisely. raw_title is
+    the playlist's title before normalise() (which loses the brackets a
+    subtitle is recognised by); clean_t stands in for it when absent."""
     s_title = song.get("title", "")
     s_artist = song.get("artist", "")
 
     norm_s_title = normalise(s_title)
     norm_s_artist = normalise(s_artist)
 
-    t_score = fuzzy(clean_t, norm_s_title)
-    base_s_title = normalise(_strip_parentheticals(s_title))
-    if base_s_title:
-        t_score = max(t_score, fuzzy(clean_t, base_s_title))
+    t_score = max(fuzzy(clean_t, norm_s_title), _title_score(raw_title or clean_t, s_title))
     norm_primary = normalise(primary_artist)
 
     is_csv_shihad = norm_primary in ["shihad", "pacifier"]
@@ -96,6 +136,8 @@ def score_song(song: dict, clean_t: str, cleaned_artists: list, primary_artist: 
     if norm_s_title == clean_t and a_score >= 0.70:
         a_score = max(a_score, 0.90)
 
+    if t_score < MIN_TITLE_SCORE:
+        return t_score * 0.60  # below any threshold, however good the artist
     return t_score * 0.60 + a_score * 0.40
 
 
@@ -135,7 +177,7 @@ def search_navidrome(api_get, artists: list, title: str, threshold: float) -> di
 
         songs = resp.get("subsonic-response", {}).get("searchResult3", {}).get("song", [])
         for song in songs:
-            s = score_song(song, clean_t, cleaned_artists, primary_artist)
+            s = score_song(song, clean_t, cleaned_artists, primary_artist, raw_title=title)
             if s >= best_score:
                 best_score, best_match = s, song
 
@@ -155,7 +197,7 @@ def search_navidrome(api_get, artists: list, title: str, threshold: float) -> di
             "albumCount": 0
         })
         for song in resp.get("subsonic-response", {}).get("searchResult3", {}).get("song", []):
-            s = score_song(song, clean_t, cleaned_artists, primary_artist)
+            s = score_song(song, clean_t, cleaned_artists, primary_artist, raw_title=title)
             if s >= best_score:
                 best_score, best_match = s, song
 
