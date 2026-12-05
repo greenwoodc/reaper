@@ -103,3 +103,60 @@ def test_same_artist_different_song_does_not_match(csv_artist, csv_title, lib_ar
 ])
 def test_same_song_written_differently_still_matches(csv_artist, csv_title, lib_artist, lib_title):
     assert score(csv_artist, csv_title, lib_artist, lib_title) >= THRESHOLD
+
+
+# Which copy wins matters as much as whether one matches. After the title
+# floor change (Dec 2026), stripped/split title forms let different versions
+# tie at a perfect score and the last search result won: The Rock 2000
+# (2026) switched to live/acoustic takes, compilation copies and medleys.
+# A full-title match must outrank one that needed simplifying.
+
+def lib_score(csv_artist, csv_title, lib):
+    return score(csv_artist, csv_title, *lib)
+
+
+@pytest.mark.parametrize("csv_artist,csv_title,right,wrong", [
+    ("Deftones", "Change (In the House of Flies)",
+     ("Deftones", "Change (In the House of Flies)"), ("Deftones", "Change (In the House of Flies) (acoustic)")),
+    ("Deftones", "My Own Summer (Shove It)",
+     ("Deftones", "My Own Summer (Shove It)"), ("Deftones", "My Own Summer (Shove It) (live)")),
+    ("Deftones", "Back to School (Mini Maggit)",
+     ("Deftones", "Back to School (Mini Maggit)"), ("Deftones", "Back to School (Mini Maggit) (live)")),
+    ("Guns N' Roses", "Don't Cry (Original)",
+     ("Guns N’ Roses", "Don't Cry (Original)"), ("Guns N’ Roses", "Don’t Cry (alt. lyrics)")),
+    ("Queens of the Stone Age", "Feel Good Hit Of The Summer",
+     ("Queens of the Stone Age", "Feel Good Hit of the Summer"),
+     ("Queens of the Stone Age", "A Song for the Deaf / Feel Good Hit of the Summer (reprise)")),
+    ("TOOL", "Opiate", ("Tool", "Opiate"), ("Tool", "Opiate / The Gaping Lotus Experience")),
+    ("Nirvana", "All Apologies",
+     ("Nirvana", "All Apologies"), ("Nirvana", "All Apologies / Gallons of Rubbing Alcohol Flow Through the Strip")),
+    ("Radiohead", "Creep", ("Radiohead", "Creep"), ("Various Artists", "Radiohead / Creep")),
+    ("Stone Temple Pilots", "Plush", ("Stone Temple Pilots", "Plush"), ("Various Artists", "Stone Temple Pilots / Plush")),
+    ("Denis Leary", "Asshole", ("Denis Leary", "Asshole"), ("Various Artists", "Denis Leary / Asshole")),
+    # Equal once normalise() drops "original"/"remaster": the closer raw title wins.
+    ("Guns N' Roses", "Don't Cry (Original)",
+     ("Guns N’ Roses", "Don't Cry (Original)"), ("Guns N’ Roses", "Don’t Cry (alternate Lyrics / 2022 remaster)")),
+    ("Guns N' Roses", "Don't Cry - Alternate Lyrics / 2022 Remaster",
+     ("Guns N’ Roses", "Don’t Cry (alternate Lyrics / 2022 remaster)"), ("Guns N’ Roses", "Don't Cry (Original)")),
+    # ...but a remaster year on the Spotify side mustn't favour a live take.
+    ("U2", "Sunday Bloody Sunday - Remastered 2008",
+     ("U2", "Sunday Bloody Sunday"), ("U2", "Sunday Bloody Sunday (Live)")),
+    ("U2", "With Or Without You - Remastered 2007",
+     ("U2", "With Or Without You"), ("U2", "With Or Without You (Live)")),
+    ("The Smashing Pumpkins", "Disarm - 2011 Remaster",
+     ("The Smashing Pumpkins", "Disarm"), ("The Smashing Pumpkins", "Disarm (acoustic mix)")),
+    ("Jane's Addiction", "Mountain Song",
+     ("Jane’s Addiction", "Mountain Song"), ("Jane’s Addiction", "Mountain Song (live 1990)")),
+])
+
+def test_the_exact_version_outranks_a_simplified_match(csv_artist, csv_title, right, wrong):
+    assert lib_score(csv_artist, csv_title, right) > lib_score(csv_artist, csv_title, wrong)
+
+
+
+def test_copies_with_no_extra_version_words_still_tie():
+    """A remaster isn't a different version: the plain and remastered
+    copies tie, so the search keeps the pick it always made (no churn in
+    existing playlists)."""
+    assert lib_score("Pearl Jam", "Alive", ("Pearl Jam", "Alive")) == \
+        lib_score("Pearl Jam", "Alive", ("Pearl Jam", "Alive (2008 remaster)"))

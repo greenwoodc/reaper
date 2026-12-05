@@ -72,31 +72,67 @@ def _alnum(s: str) -> str:
     return re.sub(r'[\W_]+', '', s)
 
 
-def _title_forms(title: str) -> set[str]:
-    """Normalised ways of writing a title: as is; without a bracketed
-    subtitle ("All These Things I Hate (Revolve Around Me)"); the part
-    before " - " ("9 PM - Till I Come", "... - From 'Batman Forever'");
-    each part of a medley ("Aerials / Arto"); and with no version words
-    stripped at all, for titles whose only difference is brackets
-    ("Come Around Again Vocal Extended" vs "(vocal extended)")."""
-    variants = {title, _strip_parentheticals(title), title.split(" - ")[0]}
-    variants |= {part for v in list(variants) for part in v.split(" / ")}
-    forms = {normalise(v) for v in variants}
-    forms.add(re.sub(r'\s+', ' ', re.sub(r'[^\w\s]', ' ', title.lower())).strip())
-    return {f for f in forms if f}
+# How much a match through a simplified title is worth: enough to clear the
+# threshold, but less than a full-title match, so when the library has both
+# ("Change (In the House of Flies)" and "... (acoustic)", a band's album and
+# a "Various Artists — Radiohead / Creep" compilation) the exact one wins.
+_STRIPPED = 0.97   # a bracketed subtitle removed, or cut at " - "
+_SEGMENT = 0.95    # one part of a " / " medley or segue
+
+
+_TIE_BREAK = 0.005  # per extra version word; far below the gap between form weights (0.03 * 0.60)
+_VERSION_WORDS = {"live", "acoustic", "demo", "remix", "mix", "edit", "alternate", "alt", "instrumental",
+                  "unplugged", "reprise", "original", "rehearsal", "take", "session", "karaoke", "cover"}
+
+
+def _version_words(title: str) -> set[str]:
+    return set(_plain(title).split()) & _VERSION_WORDS
+
+
+def _plain(title: str) -> str:
+    """Lower case, punctuation as spaces, nothing removed."""
+    return re.sub(r'\s+', ' ', re.sub(r'[^\w\s]', ' ', title.lower())).strip()
+
+
+def _title_forms(title: str) -> dict[str, float]:
+    """{normalised way of writing a title: how much a match through it is
+    worth}. As is (1.0); with no version words stripped, for titles that
+    differ only in brackets ("Come Around Again Vocal Extended" vs "(vocal
+    extended)", 1.0); without a bracketed subtitle ("All These Things I Hate
+    (Revolve Around Me)") or cut at " - " ("9 PM - Till I Come", "... - From
+    'Batman Forever'") (_STRIPPED); each part of a medley ("Aerials / Arto")
+    (_SEGMENT)."""
+    forms: dict[str, float] = {}
+
+    def add(text: str, weight: float, raw: bool = False) -> None:
+        f = _plain(text) if raw else normalise(text)
+        if f and weight > forms.get(f, 0.0):
+            forms[f] = weight
+
+    add(title, 1.0)
+    add(title, 1.0, raw=True)
+    for variant in (_strip_parentheticals(title), title.split(" - ")[0]):
+        add(variant, _STRIPPED)
+    for variant in (title, _strip_parentheticals(title), title.split(" - ")[0]):
+        parts = variant.split(" / ")
+        if len(parts) > 1:
+            for part in parts:
+                add(part, _SEGMENT)
+    return forms
 
 
 def _title_score(csv_title: str, s_title: str) -> float:
-    """Best similarity between any way of writing the two titles. Titles
-    equal but for spaces/punctuation count as identical ("T.N.T." == "TNT",
-    "3AM" == "3 A.M."); only equality, since fuzzy-matching squashed text
-    overrates near misses ("runaways" vs "runawayhorses")."""
+    """Best similarity between any way of writing the two titles, each
+    weighted by how much simplifying it took. Titles equal but for
+    spaces/punctuation count as identical ("T.N.T." == "TNT", "3AM" ==
+    "3 A.M."); only equality, since fuzzy-matching squashed text overrates
+    near misses ("runaways" vs "runawayhorses")."""
     best = 0.0
-    for a in _title_forms(csv_title):
-        for b in _title_forms(s_title):
-            if _alnum(a) and _alnum(a) == _alnum(b):
-                return 1.0
-            best = max(best, fuzzy(a, b))
+    for a, wa in _title_forms(csv_title).items():
+        for b, wb in _title_forms(s_title).items():
+            weight = min(wa, wb)
+            sim = 1.0 if _alnum(a) and _alnum(a) == _alnum(b) else fuzzy(a, b)
+            best = max(best, sim * weight)
     return best
 
 
@@ -138,7 +174,14 @@ def score_song(song: dict, clean_t: str, cleaned_artists: list, primary_artist: 
 
     if t_score < MIN_TITLE_SCORE:
         return t_score * 0.60  # below any threshold, however good the artist
-    return t_score * 0.60 + a_score * 0.40
+    # Tie-break only (worth less than any real difference): normalise()
+    # drops version words, so "Don't Cry (Original)" and "Don't Cry
+    # (alternate Lyrics / 2022 remaster)", or "Sunday Bloody Sunday" and
+    # "... (Live)", score the same. A copy naming a version the playlist's
+    # title doesn't is marked down; copies with no extra version words
+    # still tie, so the search keeps the pick it always made.
+    extra = _version_words(s_title) - _version_words(raw_title or clean_t)
+    return t_score * 0.60 + a_score * 0.40 - _TIE_BREAK * len(extra)
 
 
 def search_navidrome(api_get, artists: list, title: str, threshold: float) -> dict | None:
