@@ -153,3 +153,21 @@ def test_backend_recognises_the_lock_wait_line_core_prints(tmp_path):
     finally:
         os.close(fd)
     assert printed and routes._LOCK_WAIT_RE.match(printed[0])
+
+
+def test_colour_codes_are_stripped_from_the_log_and_message(tmp_path):
+    """beets colours its import output; the escape codes showed up as
+    garbage in the raw log panel ("Match (\x1b[1;32m100.0%\x1b[39;49;00m)")."""
+    script = tmp_path / "coloured.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        r"printf 'Match (\033[1;32m100.0%%\033[39;49;00m):\n'" "\n"
+        r"printf '  \033[33m≠\033[39;49;00m Track: I Don\033[1;31m'\''\033[39;49;00mt Wanna\n'" "\n")
+    script.chmod(0o755)
+    job = Job(id="j", kind="download", playlist_slug="mix")
+
+    rc, _ = routes._stream_subprocess(job, [str(script)], cwd=str(tmp_path))
+
+    assert rc == 0
+    assert job.log == ["Match (100.0%):", "  ≠ Track: I Don't Wanna"]
+    assert job.message == "  ≠ Track: I Don't Wanna"

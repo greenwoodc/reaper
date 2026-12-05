@@ -125,6 +125,7 @@ export interface Settings {
     pref_format: string;
     pref_min_bitrate: string;
     desperate: boolean;
+    strict_title: boolean;
     skip_existing: boolean;
   };
   advanced: {
@@ -159,6 +160,7 @@ export interface SettingsUpdate {
     pref_format: string;
     pref_min_bitrate: number;
     desperate: boolean;
+    strict_title: boolean;
     skip_existing: boolean;
   }>;
   advanced?: Partial<{

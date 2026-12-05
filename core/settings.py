@@ -177,6 +177,8 @@ def get_settings() -> dict:
             "pref_format": sldl.get("pref-format", "flac"),
             "pref_min_bitrate": sldl.get("pref-min-bitrate", "256"),
             "desperate": sldl.get("desperate", "true") == "true",
+            # sockseek's default is off; unset means off.
+            "strict_title": sldl.get("strict-title", "false") == "true",
             "skip_existing": sldl.get("skip-existing", "true") == "true",
         },
         "advanced": {
@@ -234,6 +236,8 @@ def update_settings(payload: dict) -> None:
         sldl_updates["pref-min-bitrate"] = str(download["pref_min_bitrate"])
     if "desperate" in download:
         sldl_updates["desperate"] = "true" if download["desperate"] else "false"
+    if "strict_title" in download:
+        sldl_updates["strict-title"] = "true" if download["strict_title"] else "false"
     if "skip_existing" in download:
         sldl_updates["skip-existing"] = "true" if download["skip_existing"] else "false"
 

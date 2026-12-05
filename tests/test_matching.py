@@ -12,7 +12,7 @@ THRESHOLD = 0.80  # the server's match_threshold
 def score(csv_artist, csv_title, lib_artist, lib_title):
     artists = [a.strip() for a in csv_artist.split(";") if a.strip()]
     song = {"artist": lib_artist, "title": lib_title}
-    return score_song(song, normalise(csv_title), artists, artists[0])
+    return score_song(song, normalise(csv_title), artists, artists[0], raw_title=csv_title)
 
 
 @pytest.mark.parametrize("csv_artist,csv_title,lib_artist,lib_title", [
@@ -61,3 +61,45 @@ def test_short_primary_artist_in_joint_credit_matches(csv_artist, csv_title, lib
 ])
 def test_different_tracks_still_do_not_match(csv_artist, csv_title, lib_artist, lib_title):
     assert score(csv_artist, csv_title, lib_artist, lib_title) < THRESHOLD
+
+
+# The Rock 2000 (2026) run, Dec 2026: with the artist an exact match (0.40 of
+# the score), a title only ~67% similar used to clear the 0.80 threshold.
+# Measured over all 6,227 matches on the server, wrong and right matches
+# overlapped there, so the title is scored fairly first and then has to
+# clear a floor of its own.
+
+@pytest.mark.parametrize("csv_artist,csv_title,lib_artist,lib_title", [
+    ("Rammstein", "Mein Land", "Rammstein", "Ein Lied"),
+    ("Kings of Leon", "The Bandit", "Kings of Leon", "The End"),
+    ("ODESZA;Little Dragon", "Light", "ODESZA", "Late Night"),
+    ("A Perfect Circle", "The Noose", "A Perfect Circle", "The Outsider"),
+    ("The Killers", "Runaways", "The Killers", "Runaway Horses"),
+])
+def test_same_artist_different_song_does_not_match(csv_artist, csv_title, lib_artist, lib_title):
+    assert score(csv_artist, csv_title, lib_artist, lib_title) < THRESHOLD
+
+
+@pytest.mark.parametrize("csv_artist,csv_title,lib_artist,lib_title", [
+    # Punctuation and spacing only.
+    ("AC/DC", "T.N.T.", "AC/DC", "TNT"),
+    ("Matchbox Twenty", "3AM", "Matchbox Twenty", "3 A.M."),
+    ("The Rolling Stones", "It's Only Rock'n'Roll (But I Like It) - Remastered 2009",
+     "The Rolling Stones", "It’s Only Rock’n’Roll (But I Like It) (Remastered 2009)"),
+    # Version words in brackets on one side only.
+    ("Signum", "Come Around Again Vocal Extended", "Signum feat. Anita Kelsey", "Come Around Again (vocal extended)"),
+    ("Tillmann Uhrmacher", "On the Run Ocean to Shore Club Extended",
+     "Tillmann Uhrmacher", "On the Run (Ocean to Shore club extended)"),
+    # A subtitle or source on the Spotify side.
+    ("Bullet For My Valentine", "All These Things I Hate (Revolve Around Me)",
+     "Bullet for My Valentine", "All These Things I Hate"),
+    ("U2", "Hold Me, Thrill Me, Kiss Me, Kill Me - From 'Batman Forever'", "U2", "Hold Me, Thrill Me, Kiss Me, Kill Me"),
+    # A subtitle after " - " on the library side.
+    ("ATB", "9Pm", "ATB", "9 PM - Till I Come (Radio Edit)"),
+    # Medley / segue titles.
+    ("Santana", "Black Magic Woman / Gypsy Queen", "Santana", "Black Magic Woman"),
+    ("System Of A Down", "Aerials", "System of a Down", "Aerials / Arto"),
+    ("Black Sabbath", "Fairies Wear Boots - 2009 Remaster", "Black Sabbath", "Jack the Stripper / Fairies Wear Boots"),
+])
+def test_same_song_written_differently_still_matches(csv_artist, csv_title, lib_artist, lib_title):
+    assert score(csv_artist, csv_title, lib_artist, lib_title) >= THRESHOLD
