@@ -103,3 +103,22 @@ def test_import_log_is_optional_and_expands_home(beetsdir, monkeypatch, tmp_path
     monkeypatch.setenv("HOME", str(tmp_path))
     write_config(beetsdir, good(beetsdir, log="~/beets-import.log"))
     assert validate_shared_config(str(beetsdir)).import_log == tmp_path / "beets-import.log"
+
+
+# Downloads that fail the request check are parked in a hidden folder inside
+# the download dir while beets runs; beets must ignore hidden paths.
+
+def test_beets_default_ignore_is_fine(beetsdir):
+    write_config(beetsdir, good(beetsdir))
+    validate_shared_config(str(beetsdir))
+
+
+def test_ignore_list_with_hidden_paths_is_fine(beetsdir):
+    write_config(beetsdir, good(beetsdir) + "ignore: [incomplete, '.*', '*~']\n")
+    validate_shared_config(str(beetsdir))
+
+
+def test_refuses_when_ignore_no_longer_covers_hidden_paths(beetsdir):
+    write_config(beetsdir, good(beetsdir) + "ignore: [incomplete, '*~']\n")
+    with pytest.raises(BeetsConfigError, match=r"ignore"):
+        validate_shared_config(str(beetsdir))

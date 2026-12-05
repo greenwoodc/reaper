@@ -94,6 +94,12 @@ def validate_shared_config(beetsdir_value: str | None) -> SharedBeetsConfig:
     for key in ("move", "write"):
         if imp.get(key) is not True:
             problems.append(f"import.{key} must be 'yes' (is {imp.get(key, 'unset')!r})")
+    # Downloads held back by the request check wait in a hidden folder
+    # inside the download dir while beets runs (beets' default ignore list
+    # has '.*'). A config that stops ignoring hidden paths would import them.
+    ignore = config.get("ignore")
+    if ignore is not None and ".*" not in (ignore if isinstance(ignore, list) else [ignore]):
+        problems.append(f"ignore must include '.*' (is {ignore!r})")
     if problems:
         raise BeetsConfigError(
             f"Shared beets config {config_path} isn't set up for Reaper imports: " + "; ".join(problems) + "."
@@ -147,7 +153,131 @@ def read_tags(path: Path) -> tuple[str, str] | None:
 
 
 def audio_files(folder: Path) -> list[Path]:
-    return sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS)
+    """Audio under `folder`, skipping hidden paths (as beets does), which
+    is where held-back downloads wait during an import."""
+    return sorted(p for p in folder.rglob("*")
+                  if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS
+                  and not any(part.startswith(".") for part in p.relative_to(folder).parts))
+
+
+# ── Pre-import request check ────────────────────────────────────────────────
+#
+# sockseek's matching is loose (and `desperate` mode looser still): in a
+# real run it fetched "The Stone Roses - Shoot You Down" for L.A.B.'s
+# "Shoot on You" and a Star Wars game score for a band called Racing, and
+# beets filed them in the shared library. So a download is only imported if
+# its tags match the track that was asked for, which sockseek records per
+# file in <download dir>/<input csv name>/_index.csv.
+
+# sockseek's download path inside its container (docker-compose.yml mounts
+# the host's <incoming>/reaper there); _index.csv paths start with it.
+SOCKSEEK_DOWNLOAD_DIR = "/data/incoming"
+
+
+def read_download_requests(download_dir: Path) -> dict[Path, list[tuple[str, str]]] | None:
+    """{host path of a downloaded file: [(requested artist, title), ...]}
+    from every sockseek _index.csv under download_dir, or None if there is
+    no index at all. Failed downloads (no file path) are left out."""
+    import csv
+
+    indexes = sorted(download_dir.glob("*/_index.csv")) if download_dir.is_dir() else []
+    if not indexes:
+        return None
+    requests: dict[Path, list[tuple[str, str]]] = {}
+    for index in indexes:
+        with open(index, newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                filepath = (row.get("filepath") or "").strip()
+                if not filepath:
+                    continue
+                rel = os.path.relpath(filepath, SOCKSEEK_DOWNLOAD_DIR) \
+                    if filepath.startswith(SOCKSEEK_DOWNLOAD_DIR + "/") else None
+                path = download_dir / rel if rel else Path(filepath)
+                req = ((row.get("artist") or "").strip(), (row.get("title") or "").strip())
+                if req not in requests.setdefault(path, []):
+                    requests[path].append(req)
+    return requests
+
+
+def _title_forms(title: str) -> set[str]:
+    """Comparison keys for a title: as is, with version/remaster noise
+    stripped (core.matching.normalise), and cut at the first " - ", "(" or
+    "[" ("Love Rollercoaster (From ...)", "Black Night - Original Single
+    Version")."""
+    from core.matching import normalise
+
+    bare = re.split(r"\s+[-–(\[]|[(\[]", title, maxsplit=1)[0]
+    return {k for k in (track_key(title), track_key(normalise(title)), track_key(bare)) if k}
+
+
+def _similar(a: str, b: str, threshold: float = 0.85) -> bool:
+    from difflib import SequenceMatcher
+
+    return a == b or SequenceMatcher(None, a, b).ratio() >= threshold
+
+
+def _artist_ok(requested: str, artist: str) -> bool:
+    """Any requested artist ("Daughtry;Slash") is the file's artist, or part
+    of its credit ("Probot w/ Lemmy", "The Rolling Stones; Mick Jagger; ...").
+    Punctuation doesn't count ("AC DC" == "AC/DC")."""
+    tag = track_key(artist)
+    for name in filter(None, (track_key(a) for a in re.split(r"[;,]", requested))):
+        if _similar(name, tag) or (len(name) >= 4 and name in tag):
+            return True
+    return False
+
+
+def request_mismatch(requests: list[tuple[str, str]], tags: tuple[str, str] | None) -> str | None:
+    """Why a download with these tags doesn't match any of the tracks it was
+    downloaded for, or None if it matches one."""
+    if not tags:
+        return "no artist/title tags"
+    artist, title = tags
+    forms = _title_forms(title)
+    for req_artist, req_title in requests:
+        if _artist_ok(req_artist, artist) and any(
+                _similar(a, b) for a in _title_forms(req_title) for b in forms):
+            return None
+    wanted = " / ".join(f"{a} — {t}" for a, t in requests)
+    return f"doesn't match the request: wanted {wanted}, got {artist} — {title}"
+
+
+HELD_DIRNAME = ".reaper-held"
+
+
+def _hold_back(download_dir: Path, requests, read_tags, out) -> dict[Path, Path]:
+    """Move every download that fails the request check into a hidden folder
+    beets ignores. Returns {held path: original path} for _restore."""
+    if requests is None:
+        out(f"No sockseek index in {download_dir}: downloads can't be checked against "
+            "what was requested (only untagged files are held back).")
+    held = {}
+    for path in audio_files(download_dir):
+        tags = read_tags(path)
+        if not tags:
+            reason = "no artist/title tags"
+        elif requests is None:
+            continue
+        elif path not in requests:
+            reason = "no download request recorded for it"
+        else:
+            reason = request_mismatch(requests[path], tags)
+        if reason:
+            out(f"Not imported ({reason}), left in {download_dir}: {path.relative_to(download_dir)}")
+            dest = download_dir / HELD_DIRNAME / path.relative_to(download_dir)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(dest)
+            held[dest] = path
+    return held
+
+
+def _restore(held: dict[Path, Path], download_dir: Path) -> None:
+    """Put held-back downloads back where they were, so the next import
+    checks them again (and the user can find them)."""
+    for dest, original in held.items():
+        original.parent.mkdir(parents=True, exist_ok=True)
+        dest.rename(original)
+    _prune_empty_dirs(download_dir)
 
 
 def _library_index(library: Path, music_dir: Path) -> dict[tuple[str, str], list[Path]]:
@@ -327,6 +457,15 @@ def run_import(cfg: SharedBeetsConfig, download_dir: Path, run_beet=_run_beet,
 
 
 def _import_locked(cfg, download_dir, run_beet, read_tags, out) -> ImportSummary:
+    held = _hold_back(download_dir, read_download_requests(download_dir), read_tags, out)
+    try:
+        summary = _import_checked(cfg, download_dir, run_beet, read_tags, out)
+    finally:
+        _restore(held, download_dir)
+    return ImportSummary(summary.imported, summary.duplicates, summary.not_imported + len(held))
+
+
+def _import_checked(cfg, download_dir, run_beet, read_tags, out) -> ImportSummary:
     duplicates = 0
     for path, existing in find_library_duplicates(download_dir, cfg.library, cfg.directory, read_tags):
         out(f"Duplicate (already in library: {existing}): {path.relative_to(download_dir)}")
