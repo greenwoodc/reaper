@@ -195,3 +195,6 @@ uploads/promo_drafts.md
 
 # graphify knowledge graph output (local, regenerable)
 graphify-out/
+
+# tools/playlist_audit.py output
+snapshots/

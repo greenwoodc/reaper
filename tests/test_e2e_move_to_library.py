@@ -162,6 +162,35 @@ def test_new_track_is_imported_by_beets_into_the_shared_library(site):
     assert (site["beetsdir"] / "import.lock").is_file()  # shared lock created on demand
 
 
+def test_download_not_matching_its_request_is_held_back_from_real_beets(site):
+    # sockseek fetched The Stone Roses for L.A.B.'s "Shoot on You" in a real
+    # run. Real beets must not see the held-back file (it waits in a hidden
+    # folder beets ignores), and it must be back in place afterwards.
+    cfg = site["beetsdir"] / "config.yaml"
+    cfg.write_text(cfg.read_text().replace("    quiet: yes\n", "    quiet: yes\n    autotag: no\n"))
+    dl = site["media"] / "incoming/reaper"
+    good = make_track(dl / "Jet/Shine On/Jet - Shine On.mp3", "Jet", "Shine On", "Shine On", 1, 600)
+    wrong = make_track(dl / "The Stone Roses/The Stone Roses/The Stone Roses - Shoot You Down.mp3",
+                       "The Stone Roses", "The Stone Roses", "Shoot You Down", 9, 700)
+    index = dl / "active_search/_index.csv"
+    index.parent.mkdir(parents=True)
+    index.write_text(
+        "filepath,artist,album,title,length,tracktype,state,failurereason\n"
+        "/data/incoming/Jet/Shine On/Jet - Shine On.mp3,Jet,Shine On,Shine On,-1,0,1,0\n"
+        "/data/incoming/The Stone Roses/The Stone Roses/The Stone Roses - Shoot You Down.mp3,"
+        "L A B,L.A.B III,Shoot on You,-1,0,1,0\n")
+
+    r = run_script(site)
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not good.exists() and "Non-Album/Jet/Shine On.mp3" in music_files(site["music"])
+    assert wrong.exists()
+    assert not any("Stone Roses" in f for f in music_files(site["music"]))
+    assert not (dl / ".reaper-held").exists()
+    assert "doesn't match the request" in r.stdout
+    assert "IMPORT SUMMARY: imported=1 duplicates=0 not_imported=1" in r.stdout
+
+
 def test_waits_for_the_shared_import_lock_and_gives_up_without_importing(site):
     # Standing in for the Nicotine watcher mid-import: it holds the same flock.
     download = make_track(site["media"] / "incoming/reaper/Jet - Take It Or Leave It.mp3",
