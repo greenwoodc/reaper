@@ -121,3 +121,40 @@ def test_other_files_in_the_download_dir_are_left_alone(site):
     r, _ = run_script(site)
     assert r.returncode == 0, r.stdout + r.stderr
     assert held.exists()
+
+
+KICK_LINE = ("[error] [soulseek] Soulseek server kicked this client, probably because "
+             "the same account logged in elsewhere. Stopping this run.")
+
+
+def fake_sldl_run(site, output, exit_code):
+    """Make the docker stand-in's `compose run` print sockseek output and exit."""
+    docker = Path(site["env"]["PATH"].split(os.pathsep)[0]) / "docker"
+    docker.write_text(docker.read_text().replace(
+        'exit 0\n', f'if [ "$2" = "run" ]; then printf "%s\\n" "{output}"; exit {exit_code}; fi\nexit 0\n', 1))
+
+
+def test_a_kicked_session_is_reported_as_such_not_as_normal(site):
+    """Dec 2026: Nicotine logged in with the same Soulseek account seconds
+    after sockseek did; sockseek stopped with 0 of 27 tracks tried, and the
+    script called that "some tracks unresolved ... normal for Soulseek"."""
+    fake_sldl_run(site, KICK_LINE, 1)
+
+    r, calls = run_script(site)
+
+    assert r.returncode == 3, r.stdout + r.stderr
+    out = r.stdout + r.stderr
+    assert "❌ Soulseek kicked this session" in out
+    assert "someone" in out  # names the account from sldl.conf
+    assert "normal for Soulseek" not in out
+    # Cleanup and the cooldown still run before it exits.
+    assert "Waiting 30 seconds" in out
+
+
+def test_ordinary_failed_tracks_still_exit_zero(site):
+    fake_sldl_run(site, "[003] SongJob: failed: Jet - Shine On", 1)
+
+    r, _ = run_script(site)
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "kicked" not in r.stdout
