@@ -171,3 +171,42 @@ def test_colour_codes_are_stripped_from_the_log_and_message(tmp_path):
     assert rc == 0
     assert job.log == ["Match (100.0%):", "  ≠ Track: I Don't Wanna"]
     assert job.message == "  ≠ Track: I Don't Wanna"
+
+
+def test_kicked_download_still_imports_then_fails_the_job(playlist, monkeypatch):
+    """A kick can come mid-run: whatever downloaded before it is imported
+    (the next run clears sockseek's index, which would leave those files
+    held back), then the job fails with the kick as its error."""
+    calls = []
+    imported = fake_scripts(["IMPORT SUMMARY: imported=2 duplicates=0 not_imported=0"], calls)
+    kick = ("Soulseek kicked this session: account 'someone' logged in somewhere else "
+            "(Nicotine? another device?).")
+
+    def stream(job, args, cwd, extra_env=None, total_tracks=None):
+        if args[0] == "./download_missing.sh":
+            calls.append((args, extra_env or {}))
+            return routes.SOULSEEK_KICKED_EXIT, kick
+        return imported(job, args, cwd, extra_env, total_tracks)
+
+    monkeypatch.setattr(routes, "_stream_subprocess", stream)
+    job = Job(id="j", kind="download", playlist_slug="mix")
+
+    with pytest.raises(RuntimeError) as e:
+        routes._download_job(job, "mix", "Mix", assume_yes=False)
+
+    assert [args[0] for args, _ in calls] == ["./download_missing.sh", "./move_to_library.sh"]
+    assert str(e.value).startswith(kick)
+    assert "2 imported" in str(e.value)
+
+
+def test_other_download_failures_skip_the_import(playlist, monkeypatch):
+    calls = []
+
+    def stream(job, args, cwd, extra_env=None, total_tracks=None):
+        calls.append(args[0])
+        return 1, "docker: command not found"
+
+    monkeypatch.setattr(routes, "_stream_subprocess", stream)
+    with pytest.raises(RuntimeError, match="Download failed: docker: command not found"):
+        routes._download_job(Job(id="j", kind="download", playlist_slug="mix"), "mix", "Mix", assume_yes=False)
+    assert calls == ["./download_missing.sh"]

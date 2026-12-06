@@ -211,9 +211,22 @@ docker compose run --rm --no-deps sldl \
 SLDL_EXIT_CODE=${PIPESTATUS[0]}
 set -e
 
+# Soulseek allows one session per account: when anything else (Nicotine,
+# another device) logs in with the same account, the server drops sockseek
+# and it stops the whole run, exiting 1 like an ordinary failed track. Not
+# normal, so say so, and exit with SOULSEEK_KICKED_EXIT (backend/routes.py)
+# after cleanup and the cooldown.
+KICKED=0
+if grep -q "Soulseek server kicked this client" "$PLAYLIST_DIR/download_log.txt"; then
+    KICKED=1
+fi
+
 echo ""
 echo "──────────────────────────────────────────────────────────────"
-if [ "$SLDL_EXIT_CODE" -ne 0 ]; then
+if [ "$KICKED" -eq 1 ]; then
+    SLSK_USER="$(sed -n 's/^[[:space:]]*username[[:space:]]*=[[:space:]]*//p' "$SCRIPT_DIR/config/sldl.conf" | head -n 1)"
+    echo "❌ Soulseek kicked this session: account '$SLSK_USER' logged in somewhere else (Nicotine? another device?). Give Reaper its own account in Settings. Anything downloaded before the kick is still imported; re-run to fetch the rest."
+elif [ "$SLDL_EXIT_CODE" -ne 0 ]; then
     echo "ℹ️  sockseek finished with some tracks unresolved (exit code $SLDL_EXIT_CODE)."
     echo "   That's normal for Soulseek — see playlists/$SLUG/download_log.txt for"
     echo "   details. Re-running this playlist later will retry what's still missing."
@@ -259,3 +272,7 @@ sleep 30
 echo ""
 echo "Safe to log into Soulseek now."
 echo "Next: ./move_to_library.sh"
+
+if [ "$KICKED" -eq 1 ]; then
+    exit 3
+fi

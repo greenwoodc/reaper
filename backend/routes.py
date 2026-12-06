@@ -353,6 +353,11 @@ def _clean_failure_line(line: str) -> str:
     return line.lstrip("❌⚠️ ").strip()[:300]
 
 
+# download_missing.sh's exit code when the Soulseek server kicked sockseek
+# because the same account logged in elsewhere.
+SOULSEEK_KICKED_EXIT = 3
+
+
 def _download_job(job, slug: str, playlist_name: str, assume_yes: bool):
     playlist_dir = PLAYLISTS_DIR / slug
     missing_file = playlist_dir / "missing_tracks.csv"
@@ -401,7 +406,11 @@ def _download_job(job, slug: str, playlist_name: str, assume_yes: bool):
     if job.cancel_requested:
         _cleanup_cancelled_download()
         raise JobCancelled("Download cancelled.")
-    if rc != 0:
+    # Kicked by Soulseek (account logged in elsewhere), possibly mid-run:
+    # import what did download before failing, since the next run clears
+    # sockseek's index and those files would then be held back.
+    kicked = detail if rc == SOULSEEK_KICKED_EXIT else None
+    if rc != 0 and not kicked:
         raise RuntimeError(f"Download failed: {detail}" if detail else f"download_missing.sh exited with code {rc}")
 
     job.phase = "importing"
@@ -418,6 +427,10 @@ def _download_job(job, slug: str, playlist_name: str, assume_yes: bool):
 
     # Search the whole (capped) log from the end: only the import prints a summary.
     summary = next((s for line in reversed(job.log) if (s := parse_summary_line(line))), None)
+    if kicked:
+        done = (f" Before it stopped: {summary.imported} imported, {summary.duplicates} "
+                f"duplicates skipped, {summary.not_imported} not imported.") if summary else ""
+        raise RuntimeError(kicked + done)
     job.phase = "done"
     job.result = {"total_tracks": total_tracks}
     if summary:
