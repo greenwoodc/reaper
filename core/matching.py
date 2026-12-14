@@ -192,6 +192,11 @@ def search_navidrome(api_get, artists: list, title: str, threshold: float) -> di
     for artist in artists:
         cleaned_artists.extend([a.strip() for a in artist.split(';') if a.strip()])
 
+    # No artist to check against (a Spotify local file, or a row blanked by an
+    # older cleanup): a title alone isn't enough to call it a match.
+    if not cleaned_artists:
+        return None
+
     primary_artist = cleaned_artists[0]
     primary_artist_no_punct = re.sub(r'[^\w\s]', '', primary_artist)
     clean_t = normalise(title)

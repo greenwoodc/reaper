@@ -130,9 +130,11 @@ def track_key(s: str) -> str:
     """Strict comparison key: case, punctuation, spacing and accents don't
     count ("Take It or Leave It" == "Take It Or Leave It", "R.E.M." ==
     "R E M"), but anything that names a different version does ("Song" !=
-    "Song (Live)"): a false match here deletes a download the user asked for."""
+    "Song (Live)"): a false match here deletes a download the user asked for.
+    A name with no letters or digits at all ("!!!") keeps its symbols, so it
+    isn't the same as every other such name, or as a blank tag."""
     s = unicodedata.normalize("NFKD", s or "").casefold().replace("&", " and ")
-    return "".join(c for c in s if c.isalnum())
+    return "".join(c for c in s if c.isalnum()) or "".join(s.split())
 
 
 def read_tags(path: Path) -> tuple[str, str] | None:
@@ -223,6 +225,9 @@ def _artist_ok(requested: str, artist: str) -> bool:
     tag = track_key(artist)
     for name in filter(None, (track_key(a) for a in re.split(r"[;,]", requested))):
         if _similar(name, tag) or (len(name) >= 4 and name in tag):
+            return True
+        # "!!!" in "!!! (Chk Chk Chk)", whose key is just "chkchkchk".
+        if not any(c.isalnum() for c in name) and name in artist.split():
             return True
     return False
 
