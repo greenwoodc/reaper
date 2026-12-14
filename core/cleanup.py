@@ -71,6 +71,16 @@ def clean_title(title: str) -> str:
     return title.strip()
 
 
+def _clean_or_keep(original: str, clean) -> str:
+    """Clean a name for searching, but never down to nothing: "!!!" is all
+    punctuation, and "And One" starts with a word clean_artist splits on. Those
+    fall back to the name with less cleaning, then to the name itself."""
+    simple = simplify_text(original)
+    return (clean_punctuation(simplify_text(clean(original)))
+            or clean_punctuation(simple)
+            or simple.strip())
+
+
 def clean_missing_csv(csv_path: Path | str, apply: bool = True) -> list[dict]:
     """Clean artist/title columns of csv_path for Soulseek compatibility.
 
@@ -90,14 +100,8 @@ def clean_missing_csv(csv_path: Path | str, apply: bool = True) -> list[dict]:
         orig_artist = track.get('artist', '')
         orig_title = track.get('title', '')
 
-        artist_clean = clean_artist(orig_artist)
-        title_clean = clean_title(orig_title)
-
-        artist_clean = simplify_text(artist_clean)
-        title_clean = simplify_text(title_clean)
-
-        artist_clean = clean_punctuation(artist_clean)
-        title_clean = clean_punctuation(title_clean)
+        artist_clean = _clean_or_keep(orig_artist, clean_artist)
+        title_clean = _clean_or_keep(orig_title, clean_title)
 
         cleaned_row = track.copy()
         cleaned_row['artist'] = artist_clean
